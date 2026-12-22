@@ -29,7 +29,7 @@
 1. **Браузер — только чтение.** Никаких кликов по элементам сайта, откликов, сообщений. Для profi.ru — одна загрузка
    ленты за подход, никаких страниц заказов.
 2. **Одна Marionette-сессия.** Браузерные CLI (`check_browser.py`, `pipeline.run`, `collector`, `details`, `hh_pages`,
-   `sync_negotiations.py`, `profi_snapshot.py`) не запускать, пока идёт подход сервиса или другой такой процесс.
+   `sync_negotiations.py`, `recheck_open_leads.py`, `profi_snapshot.py`) не запускать, пока идёт подход сервиса или другой такой процесс.
    Проверка — `bash scripts/svc.sh status` («сбор идёт: нет», «отправка лидов идёт: нет»); самодельный `pgrep` не годится.
 3. **Пока идёт подход — ни рестарта, ни массовой записи в базу.** После конца подхода ещё 1–2 минуты уходит отправка лидов.
 4. **Риск решает владелец, не агент**: дневной лимит страниц, окна и число подходов, ночной режим (`.env`, решение №55).
@@ -66,7 +66,7 @@
 
 ## Быстрый старт для агента
 **Сначала** убедитесь, что браузером никто не пользуется: Marionette держит одну сессию, поэтому `check_browser.py`,
-`pipeline.run`, `collector`, `details`, `hh_pages`, `sync_negotiations.py`, `profi_snapshot.py` нельзя запускать, пока сервис `hh-scout` в сборе или идёт другой такой
+`pipeline.run`, `collector`, `details`, `hh_pages`, `sync_negotiations.py`, `recheck_open_leads.py`, `profi_snapshot.py` нельзя запускать, пока сервис `hh-scout` в сборе или идёт другой такой
 процесс. Проверка — `bash scripts/svc.sh status` («сбор идёт: нет», «отправка лидов идёт: нет»): она видит и плановый подход внутри сервиса, и браузерные CLI (`BROWSER_CMD_RE`); `/status` в боте показывает только собственный подход сервиса (`crawl_lock`), чужие CLI он не видит. Самодельный `pgrep -f 'hh_scout…'` не годится: ловит собственную командную строку и не видит скрипты.
 ```bash
 cd "$(git rev-parse --show-toplevel)"                 # корень репо
@@ -100,6 +100,7 @@ bridge/   hh_scout_bridge.py  мост Claude: FastAPI → `claude -p` под п
 scripts/  install_service.sh (sudo) · install_geckodriver.sh · setup_firefox.sh · check_browser.py · tg_whoami.py
           · tg_alert.sh (Telegram через curl для systemd OnFailure)
           · sync_negotiations.py (разовый добор списка откликов, считается в лимите) · audit_title_filter.py
+          · recheck_open_leads.py (разово: перечитать страницы открытых карточек hh и свернуть архивные, считается в лимите; v9.63)
           · profi_snapshot.py (снимок разметки profi.ru из Firefox для написания парсера; Avito закрыт решением №66)
           · svc.sh (status/logs/incidents/start/stop/restart/reinstall/bridge-restart; не рестартует во время сбора и отправки) · grant_agent_control.sh
           (владелец, один раз: sudoers-правило из sudoers-hh-scout.template → рестарты без пароля, в т.ч. агентом)

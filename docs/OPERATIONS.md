@@ -19,6 +19,7 @@
 | `hh_scout.pipeline.prefilter [--dry-run] [--show-skipped] [--requeue-reason ПРИЧИНА --days N]` | правила: `new → triage/skipped`; `--requeue-reason` возвращает в `triage` карточки, отсеянные отменённым правилом (только за последние N дней) | — | — |
 | `scripts/profi_snapshot.py` | сохранить HTML уже открытых вкладок profi.ru из Firefox в `data/profi_snapshot_*.html` (ничего не загружает; для разбора разметки) | да (только чтение вкладок) | — |
 | `scripts/sync_negotiations.py [--pages N\|all] [--budget N]` | разовый добор списка откликов (по умолчанию `all` — все страницы, пока не кончатся; подход сам читает `NEGOTIATIONS_PAGES`): `applied`, `negotiation_state`, `negotiation_events`; считается в лимите, при идущем сборе не стартует | да | — |
+| `scripts/recheck_open_leads.py [--min-age-days 1] [--budget N] [--dry-run]` | разово: перечитать страницы вакансий у открытых в чате карточек hh и свернуть те, что уже в архиве (v9.63); страницы считаются в дневном лимите; `--dry-run` — только список, без браузера |
 | `hh_scout.llm.triage [--limit N] [--dry-run]` | ИИ по карточкам: `triage → to_fetch/skipped` | — | да |
 | `hh_scout.pipeline.details [--budget N] [--gap-scale X] [--no-gaps] [--stale-hours H]` | страницы вакансий: `to_fetch → prefiltered` | да | — |
 | `hh_scout.llm.company_research (--employer-id ID \| --hh-id ID) [--force] [--preview]` | досье на компанию: CLI моста с веб-инструментами читает страницу работодателя на hh.ru и сайт компании → таблица `employers` (v9.0). Кэш `COMPANY_RESEARCH_TTL_DAYS` (180 дн.), `--force` игнорирует его. **Браузер не нужен и дневной лимит загрузок не тратится** — страницы читает CLI | — | да |
@@ -44,7 +45,7 @@
 
 ## Что нельзя запускать одновременно
 Marionette принимает **одну** сессию. Взаимно исключают друг друга: сервис `hh-scout` в момент сбора, `pipeline.run`,
-`collector`, `details`, `hh_pages`, `check_browser.py`, `profi_snapshot.py`, `sync_negotiations.py`.
+`collector`, `details`, `hh_pages`, `check_browser.py`, `profi_snapshot.py`, `sync_negotiations.py`, `recheck_open_leads.py`.
 Внутри сервиса защита — `asyncio.Lock`; между процессами — проверка `svc.sh crawl_running()`: она смотрит и
 `runs.status='running'` (плановый подход идёт **внутри** процесса сервиса, снаружи его не видно), и запущенные
 браузерные CLI по `$BROWSER_CMD_RE`. Перед ручным браузерным шагом — `bash scripts/svc.sh status` («сбор идёт: нет»);
