@@ -40,8 +40,10 @@ def vacancy_exists(conn: sqlite3.Connection, hh_id: str) -> bool:
 
 
 def insert_card(conn: sqlite3.Connection, card: VacancyCard, source: str, search_pass: str,
-                lead_kind: str = "vacancy") -> bool:
-    """Insert a freshly seen vacancy. Returns False if it was already known (nothing changed).
+                lead_kind: str = "vacancy", *, seen_in_search: bool = True) -> bool:
+    """Insert a freshly seen vacancy. Returns False if it was already known — then only the «still open» mark is
+    refreshed (`last_seen_at`, v9.59), and only for a card the search showed (`seen_in_search`): the list of the
+    owner's responses shows closed vacancies too.
 
     `lead_kind='company'` (v9.13): the card comes from a company channel — the vacancy is the way to see the
     company, the lead is the company. A card already known as a vacancy lead keeps its kind.
@@ -49,6 +51,10 @@ def insert_card(conn: sqlite3.Connection, card: VacancyCard, source: str, search
     if vacancy_exists(conn, card.hh_id):
         if card.applied:
             mark_applied(conn, card.hh_id, has_chat=False)
+        if seen_in_search and not card.archived:
+            # v9.59 (decision #88): the vacancy is still open. `updated_at` stays — the daily gates read it.
+            conn.execute("UPDATE vacancies SET last_seen_at = ?, published_last = COALESCE(?, published_last) WHERE hh_id = ?",
+                         (utcnow(), card.published_at, card.hh_id))
         return False
     sal = normalize(card.compensation)
     now = utcnow()
@@ -61,12 +67,13 @@ def insert_card(conn: sqlite3.Connection, card: VacancyCard, source: str, search
         """INSERT INTO vacancies(hh_id, title, employer, employer_id, url, area_name, area_path, work_format, employment,
                                  accept_temporary, civil_law_contracts,
                                  salary_from, salary_to, salary_raw, published_at, source, search_pass, lead_kind,
-                                 status, skip_reason, applied, first_seen_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 status, skip_reason, applied, first_seen_at, updated_at, last_seen_at, published_last)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (card.hh_id, card.title, card.employer, card.employer_id, card.url, card.area_name, card.area_path, card.work_format,
          card.employment, int(card.accept_temporary), _contracts_json(card.civil_law_contracts),
          sal.from_net, sal.to_net, json.dumps(card.compensation, ensure_ascii=False) if card.compensation else None,
-         card.published_at, source, search_pass, lead_kind, status, reason, int(card.applied), now, now),
+         card.published_at, source, search_pass, lead_kind, status, reason, int(card.applied), now, now, now,
+         card.published_at),
     )
     return True
 
@@ -577,6 +584,13 @@ def skip_as_defense(conn: sqlite3.Connection, vacancy_id: int, reason: str) -> N
                  (reason, utcnow(), vacancy_id))
 
 
+def last_search_sighting(conn: sqlite3.Connection) -> str | None:
+    """When the hh.ru search last showed us any card, new or known — the end of the collected history (v9.59)."""
+    row = conn.execute("SELECT MAX(COALESCE(last_seen_at, first_seen_at)) AS t FROM vacancies "
+                       "WHERE site = 'hh' AND source LIKE 'search:%'").fetchone()
+    return row["t"] if row else None
+
+
 def page_loads_today(conn: sqlite3.Connection) -> int:
     """Sum of page loads over all runs started today (Europe/Moscow), any status."""
     row = conn.execute("SELECT COALESCE(SUM(page_loads), 0) AS n FROM runs WHERE started_at >= ?", (_today_start_utc(),)).fetchone()
@@ -706,11 +720,15 @@ def same_employer_params(employer_id: str | None, employer: str | None) -> list:
 _SAME_EMPLOYER_AS_V = (f"o.site IN {NAMED_SITES} AND ((v.employer_id IS NOT NULL AND o.employer_id = v.employer_id) "
                        "OR (v.employer_id IS NULL AND casefold(o.employer) = casefold(v.employer)))")
 
-# For how many days we have been seeing v's employer advertise this very role (decision #44). hh bumps the
-# publication date on every refresh, so the posting's age says nothing; our own first sighting does.
-SEARCHING_DAYS_SQL = f"""(SELECT CAST(julianday('now') - julianday(MIN(o.first_seen_at)) AS INTEGER)
-                           FROM vacancies o
-                          WHERE {_SAME_EMPLOYER_AS_V} AND casefold(o.title) = casefold(v.title))"""
+# For how many days v's employer has been advertising this very role (decisions #44, #88): from our first sighting of
+# the role to the last one. hh bumps the publication date on every refresh, so the posting's age says nothing; our own
+# history does. Until v9.59 the span ran to «now», so in `/stats` every old letter drifted into «ищут 14+ дн.»
+# (1748 of 1786 on 22.12.2026); the last sighting (`last_seen_at`, any number of the same role) stops the clock when
+# the company stops advertising.
+_ROLE_OF_V = f"FROM vacancies o WHERE {_SAME_EMPLOYER_AS_V} AND casefold(o.title) = casefold(v.title)"
+SEARCHING_DAYS_SQL = f"""(SELECT CAST(julianday(MAX(COALESCE(o.last_seen_at, o.first_seen_at)))
+                                      - julianday(MIN(o.first_seen_at)) AS INTEGER) {_ROLE_OF_V})"""
+ROLE_FIRST_SEEN_SQL = f"(SELECT MIN(o.first_seen_at) {_ROLE_OF_V})"
 
 
 def _kind_sql(candidate_kind: str) -> str:
@@ -1115,7 +1133,7 @@ _OUTCOMES_SQL = f"""
            MIN(d.sent_at) AS sent_at,
            (SELECT 1 FROM employers emp
              WHERE emp.employer_id = v.employer_id AND emp.found = 1) AS dossier,
-           {SEARCHING_DAYS_SQL} AS searching_days
+           {ROLE_FIRST_SEEN_SQL} AS role_first_seen
     FROM vacancies v
     JOIN evaluations e ON e.vacancy_id = v.id
     JOIN digest_items di ON di.vacancy_id = v.id
@@ -1133,7 +1151,9 @@ def outcome_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
 
     Only leads he wrote to count — a lead he waved away says nothing about the score or about the letter.
     """
-    return conn.execute(_OUTCOMES_SQL, (since_iso,)).fetchall()
+    # «Ищут давно» is a fact about the day the letter went out (v9.59): how long the role had been advertised by then.
+    return conn.execute(f"SELECT t.*, CAST(julianday(t.sent_at) - julianday(t.role_first_seen) AS INTEGER) AS searching_days "
+                        f"FROM ({_OUTCOMES_SQL}) t", (since_iso,)).fetchall()
 
 
 # --- lead lifecycle (v5) --------------------------------------------------------------

@@ -442,6 +442,18 @@ def _m018_employer_casefold_index(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vacancies_employer_cf ON vacancies(casefold(employer))")
 
 
+def _m019_last_seen(conn: sqlite3.Connection) -> None:
+    """v9.59 (decision #88): when the search last showed this vacancy, and the publication date it carried then.
+
+    A known `hh_id` used to be dropped silently on every later sighting, so nothing said whether a vacancy seen a month
+    ago was still open: «ищут давно» only counted a role re-posted under a new number. `last_seen_at` is written by
+    `repo.insert_card` for a card already known; `published_last` keeps hh's latest publication date beside the first
+    one (`published_at`), which shows how often employers bump. Backfilled with the first sighting — «seen once»."""
+    conn.execute("ALTER TABLE vacancies ADD COLUMN last_seen_at TEXT")
+    conn.execute("ALTER TABLE vacancies ADD COLUMN published_last TEXT")
+    conn.execute("UPDATE vacancies SET last_seen_at = first_seen_at, published_last = published_at")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_initial,
     _m002_triage_columns,
@@ -461,6 +473,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m016_employer_contacts,
     _m017_area_path,
     _m018_employer_casefold_index,
+    _m019_last_seen,
 ]
 
 

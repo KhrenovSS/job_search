@@ -102,6 +102,7 @@ def build_search_url(
     work_formats: Iterable[str] = (),
     employment_forms: Iterable[str] = (),
     accept_temporary: bool = False,
+    search_fields: Iterable[str] = (),
     period_days: int = 2,
     page: int = 0,
     items_on_page: int = 50,
@@ -116,6 +117,7 @@ def build_search_url(
     params += [("area", str(a)) for a in areas]
     params += [("work_format", w) for w in work_formats]
     params += [("employment_form", e) for e in employment_forms]
+    params += [("search_field", f) for f in search_fields]   # name / company_name / description; none = all
     if accept_temporary:
         params.append(("accept_temporary", "true"))
     if page:

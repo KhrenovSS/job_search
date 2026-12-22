@@ -164,3 +164,11 @@ def test_day_summary_alert_only_on_shortfall():
     short = health.day_summary_alert(_dt(22, 40), WINDOWS, [_dt(7, 9)], page_loads_today=30, daily_cap=111, new_vacancies=5, leads=0)
     assert full is None
     assert short is not None and short.key == "day_summary" and short.text.startswith("⚠️")
+
+
+def test_precheck_names_the_reason_when_the_bridge_is_up_but_a_request_fails():
+    """v9.59 (#90): 28.11–01.12.2026 `/health` said ok while every request died with an expired CLI login."""
+    alerts = health.precheck(_dt(21, 51), marionette_ok=True, bridge_ok=False,
+                             bridge_error="мост недоступен после 1 попыток: HTTP 502: Failed to authenticate")
+    assert [a.key for a in alerts] == ["pre_bridge"]
+    assert "Failed to authenticate" in alerts[0].text and "/login" in alerts[0].text

@@ -137,13 +137,19 @@ def analyze_report(report) -> list[Alert]:
 
 # --- pre-sitting -----------------------------------------------------------------
 
-def precheck(when: datetime, *, marionette_ok: bool, bridge_ok: bool) -> list[Alert]:
+def precheck(when: datetime, *, marionette_ok: bool, bridge_ok: bool, bridge_error: str = "") -> list[Alert]:
     alerts: list[Alert] = []
     t = when.strftime("%H:%M")
     if not marionette_ok:
         alerts.append(Alert("pre_browser", f"🦊 Подход в {t}: Firefox с --marionette не отвечает — сбор сорвётся. "
                                            "Запустите Firefox из меню (или firefox-esr --marionette &)."))
-    if not bridge_ok:
+    if not bridge_ok and bridge_error:
+        # v9.59 (#90): the service is up, a real request is not — most often the Claude CLI login has expired
+        alerts.append(Alert("pre_bridge", f"🤖 Подход в {t}: мост Claude запущен, но запрос не проходит: {bridge_error}\n"
+                                          "Вакансии соберутся, триаж и оценка не пройдут. Если в тексте «authenticate» — "
+                                          "истёк вход Claude CLI: запустите claude в терминале, команда /login, затем "
+                                          "bash scripts/svc.sh bridge-restart"))
+    elif not bridge_ok:
         alerts.append(Alert("pre_bridge", f"🤖 Подход в {t}: мост Claude недоступен — вакансии соберутся, но триаж и оценка "
                                           "не пройдут. sudo systemctl restart hh-scout-bridge"))
     return alerts

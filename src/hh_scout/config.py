@@ -134,6 +134,14 @@ class Settings(BaseSettings):
     queue_wait_bonus_max: int = 7   # a day of waiting is worth a point, capped: the tail must not starve
     digest_tail_items: int = 8      # how many of the waiting ones the digest lists by name
     search_period_days: int = 2
+    # v9.59 (decision #88): once a day one narrow query over this many days re-reads the programmer vacancies that are
+    # still open, so `vacancies.last_seen_at` knows who has been searching for weeks. 0 = off (the code default:
+    # extra search pages are the owner's call, decision #55).
+    liveness_period_days: int = 0
+    liveness_max_pages: int = 4
+    # v9.59 (decision #89): after a break longer than SEARCH_PERIOD_DAYS the search period stretches back to the last
+    # sighting, at most this many days. 0 = off: what was published during the break is lost unless bumped.
+    catchup_max_days: int = 0
     # Geography: True searches the whole country (one area id 113) — the owner contracts remotely, so where
     # the client sits does not matter. False falls back to the explicit REGION_NAMES list below.
     search_all_russia: bool = True
@@ -458,6 +466,13 @@ SEARCH_QUERIES: tuple[str, ...] = (
     '(Modbus OR "OPC UA" OR Profinet OR Profibus OR "верхний уровень" OR диспетчеризация '
     'OR АСКУЭ OR телемеханика) AND (АСУ OR ПЛК OR SCADA OR программирование OR инженер)',
 )
+
+# The liveness query (v9.59, decision #88): programmer vacancies by TITLE only — ~130 new a month (measured 22.12.2026),
+# three pages for a 30-day period. It is not there to find new vacancies (the two-day search saw 9886 of 9961 November
+# cards on their first day) but to see which known ones are still open. Sent with hh.ru's `search_field=name`
+# (docs/INTEGRATIONS.md); the size of the pool is «всего» in the collector log.
+LIVENESS_QUERY = ('(программист OR разработчик OR programmer) AND (ПЛК OR PLC OR SCADA OR "АСУ ТП" OR АСУТП '
+                  'OR CODESYS OR MasterSCADA OR контроллеров OR автоматизации)')
 
 # Company channels on hh.ru (v9.13, decision #53): the vacancy is only the way to see the company. A panel builder
 # hiring an assembler has customers who want a working program in the cabinet; a design bureau hiring a designer has

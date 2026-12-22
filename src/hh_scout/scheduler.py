@@ -129,6 +129,26 @@ def _bridge_ok(url: str) -> bool:
         return False
 
 
+def _bridge_probe(settings: Settings) -> bool | str:
+    """True when the bridge really answers a request; False when it is down; the reason when it is up but a
+    request fails (v9.59, decision #90).
+
+    `/health` only says the HTTP service runs. On 28.11–01.12.2026 the Claude CLI login behind it had expired:
+    `/health` answered ok while every `/complete` came back 502 «Failed to authenticate», and four days of sittings
+    collected vacancies that nobody triaged. One short request before a sitting costs a few seconds."""
+    from hh_scout.llm.bridge_client import BridgeClient, BridgeError
+
+    if not _bridge_ok(settings.bridge_url):
+        return False
+    try:
+        BridgeClient(settings, retries=0).complete("Это проверка связи.", "Ответь одним словом: ok", timeout_s=90)
+    except BridgeError as e:
+        return str(e)[:300]
+    except Exception as e:  # noqa: BLE001 — a probe never takes the scheduler down
+        return f"{type(e).__name__}: {e}"[:300]
+    return True
+
+
 def _fmt_windows(windows: list[Window]) -> str:
     return ", ".join(f"{a.strftime('%H:%M')}–{b.strftime('%H:%M')}" for a, b in windows)
 
@@ -149,7 +169,7 @@ class Scheduler:
         self.window_weights = settings.crawl_window_weights_parsed   # raises on a count that does not match the windows
         self.alerter = health.Alerter(conn, notify)
         self.probe_marionette: Callable[[], bool] = lambda: _port_open(settings.marionette_host, settings.marionette_port)
-        self.probe_bridge: Callable[[], bool] = lambda: _bridge_ok(settings.bridge_url)
+        self.probe_bridge: Callable[[], bool | str] = lambda: _bridge_probe(settings)
 
     # -- lifecycle -----------------------------------------------------------------
 
@@ -443,7 +463,8 @@ class Scheduler:
         if self.paused():
             return []
         m_ok, b_ok = await asyncio.gather(asyncio.to_thread(self.probe_marionette), asyncio.to_thread(self.probe_bridge))
-        alerts = health.precheck(when, marionette_ok=m_ok, bridge_ok=b_ok)
+        alerts = health.precheck(when, marionette_ok=m_ok, bridge_ok=b_ok is True,
+                                 bridge_error=b_ok if isinstance(b_ok, str) else "")
         await self.alerter.send(alerts)
         return alerts
 

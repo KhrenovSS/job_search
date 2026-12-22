@@ -52,7 +52,7 @@ initialState, conversationMessagesCount, hasNewMessages, archived, resumeId, cha
 - `work_format=REMOTE|HYBRID|ON_SITE|FIELD_WORK`; `employment_form=FULL|PART|PROJECT|FLY_IN_FLY_OUT|SIDE_JOB` (повторяемые).
 - `accept_temporary=true` — фильтр hh «Оформление по ГПХ или по совместительству» (проход `gph`, v8.2).
   Название и параметр подтверждены эхом фильтров на странице поиска: `accept_temporary.groups.true.title`.
-- `search_period=2` (дней), `order_by=publication_time`, `items_on_page=50`, `page=0..`.
+- `search_period=2` (дней), `order_by=publication_time`, `items_on_page=50`, `page=0..`. Проход `liveness` (v9.59) — `search_period=LIVENESS_PERIOD_DAYS` и `search_field=name`; добор после простоя — период по длине разрыва.
 - `search_field=name|company_name|description` (по умолчанию все).
 
 ### Управление браузером

@@ -11,19 +11,22 @@ CLI:  python -m hh_scout.pipeline.collector [--budget N] [--gap-scale 0.3] [--no
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import math
 import random
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from typing import Callable
 
 from hh_scout.browser import pacing
 from hh_scout.browser.bursts import run_in_bursts
 from hh_scout.browser.hh_pages import SearchPage, VacancyCard, build_search_url, parse_search
 from hh_scout.browser.session import BrowserSession, BrowserUnavailable, HHBlocked, PageIncomplete, WindowRegistry
-from hh_scout.config import COMPANY_QUERIES, SEARCH_QUERIES, Settings
-from hh_scout.db import transaction
+from hh_scout.config import COMPANY_QUERIES, LIVENESS_QUERY, SEARCH_QUERIES, TZ, Settings
+from hh_scout.db import kv_get, kv_set, transaction
 from hh_scout.hh.areas import RUSSIA_ID, resolve_region_ids
 from hh_scout.pipeline import negotiations, repo
 
@@ -39,6 +42,14 @@ PASS_SIMILAR = negotiations.PASS_SIMILAR
 PASS_PANEL = "panel"      # panel builders: сборщик шкафов / электромонтажник щитов / НКУ
 PASS_DESIGN = "design"    # design bureaus: инженер-проектировщик АСУ ТП
 COMPANY_PASSES = frozenset({PASS_PANEL, PASS_DESIGN})
+# How a task walks its pages. fresh — the scheduled rule: a page with nothing new ends it. liveness (v9.59, #88) — every
+# page of the narrow programmer query, to mark the known vacancies as still open. catchup (v9.59, #89) — after a break:
+# on until the page reaches vacancies published before the break.
+MODE_FRESH, MODE_LIVENESS, MODE_CATCHUP = "fresh", "liveness", "catchup"
+SOURCE_LIVENESS = "search:liveness"
+KV_LIVENESS_DONE = "liveness_done"          # the local date of the last complete liveness walk
+KV_GAP_FROM = "collect_gap_from"            # ISO time of the last sighting before the break; set = a catch-up is on
+KV_GAP_PROGRESS = "collect_gap_progress"    # JSON {«pass/source»: next page, or -1 when that query is caught up}
 
 
 @dataclass
@@ -52,10 +63,20 @@ class SearchTask:
     accept_temporary: bool = False
     next_page: int = 0
     done: bool = False
+    mode: str = MODE_FRESH
+    period_days: int | None = None     # None = the collector's period (SEARCH_PERIOD_DAYS or --period)
+    max_pages: int | None = None       # None = the collector's page cap
+    stop_before: str | None = None     # catch-up: a page whose oldest card was published before this ends the task
+    source_name: str | None = None
+    search_fields: tuple[str, ...] = ()   # hh `search_field`; empty = everywhere
 
     @property
     def source(self) -> str:
-        return f"search:{self.query_idx}"
+        return self.source_name or f"search:{self.query_idx}"
+
+    @property
+    def key(self) -> str:
+        return f"{self.search_pass}/{self.source}"
 
 
 @dataclass
@@ -158,6 +179,9 @@ class Collector:
             region_ids = [RUSSIA_ID] if self.s.search_all_russia else resolve_region_ids(self.conn, self.s)
         tasks = plan_tasks(region_ids, rng=self.rng, company_channels=self.s.company_channels_set, only_pass=self.only_pass,
                            passes=self.s.search_passes_set)
+        if not self.only_pass and not self.deep:   # the scheduled sitting only; a seed run is about its one job
+            tasks += self._liveness_tasks(region_ids)
+            tasks += self._catchup_tasks(tasks)
         log.info("План сбора: %d задач, бюджет %d загрузок, регионы %s", len(tasks), self.page_budget, region_ids)
         # A one-pass seed run (CLI --pass) is about one channel only: no responses sync, no extra loads.
         sync = negotiations.NegotiationsSync(pages=self.s.negotiations_pages, done=bool(self.only_pass))
@@ -212,8 +236,8 @@ class Collector:
         task = pending[0]
         url = build_search_url(
             task.query, areas=task.areas, work_formats=task.work_formats, employment_forms=task.employment_forms,
-            accept_temporary=task.accept_temporary,
-            period_days=self.period_days, page=task.next_page, items_on_page=self.s.items_per_page,
+            accept_temporary=task.accept_temporary, search_fields=task.search_fields,
+            period_days=task.period_days or self.period_days, page=task.next_page, items_on_page=self.s.items_per_page,
         )
         try:
             state = session.open(url)  # may raise PageBudgetExceeded -> handled by run_in_bursts
@@ -222,7 +246,7 @@ class Collector:
             # second page of a query with the state cut at 419 KB). The rest of this query waits for the next sitting.
             log.warning("%s q%d стр.%d: %s — запрос откладываю до следующего подхода", task.search_pass, task.query_idx,
                         task.next_page, e)
-            task.done = True
+            task.done = True   # for this sitting only: a catch-up or liveness task keeps its place in kv
             self.stats.incomplete_pages += 1
             return bool(self._pending(tasks))
         page = parse_search(state)
@@ -230,17 +254,84 @@ class Collector:
             self.stats.not_logged_in = True
             log.warning("hh.ru видит нас как %r — вход в аккаунт в Firefox не выполнен", page.user_type)
         new_here = self._store_cards(page.cards, task.source, task.search_pass)
+        label = {MODE_LIVENESS: "liveness", MODE_CATCHUP: f"добор {task.search_pass}"}.get(task.mode, task.search_pass)
         log.info("%s q%d стр.%d: карточек %d, новых %d, всего %d, есть след.: %s",
-                 task.search_pass, task.query_idx, task.next_page, len(page.cards), new_here, page.total, page.has_next)
+                 label, task.query_idx, task.next_page, len(page.cards), new_here, page.total, page.has_next)
         self._advance(task, page, new_here)
+        self._remember(task)
         return bool(self._pending(tasks))
+
+    # -- liveness and catch-up (v9.59) ---------------------------------------------
+
+    def _liveness_tasks(self, region_ids: list[int]) -> list[SearchTask]:
+        """Once a day: the narrow programmer query over `LIVENESS_PERIOD_DAYS`, walked to its end (decision #88)."""
+        if self.s.liveness_period_days <= 0 or kv_get(self.conn, KV_LIVENESS_DONE) == datetime.now(TZ).date().isoformat():
+            return []
+        return [SearchTask(PASS_REGIONAL, len(SEARCH_QUERIES) + len(COMPANY_QUERIES), LIVENESS_QUERY, areas=tuple(region_ids),
+                           mode=MODE_LIVENESS, period_days=self.s.liveness_period_days,
+                           max_pages=self.s.liveness_max_pages, source_name=SOURCE_LIVENESS,
+                           search_fields=("name",))]
+
+    def _catchup_tasks(self, tasks: list[SearchTask]) -> list[SearchTask]:
+        """After a break in collection: one more task per query that reads back to the break (decision #89).
+
+        The break is noticed here, before this sitting stores anything: the newest sighting in the base is older than
+        the search period. Its time goes to kv and stays there until every query has walked back to it — a sitting's
+        search budget is a few dozen pages, so the walk takes several sittings and resumes from the page it reached
+        (new vacancies only push the old ones deeper, so nothing is skipped). Programmer queries go first."""
+        if self.s.catchup_max_days <= 0:
+            return []
+        now = datetime.now(timezone.utc)
+        gap_from = kv_get(self.conn, KV_GAP_FROM)
+        if not gap_from:
+            last = repo.last_search_sighting(self.conn)
+            if not last or (now - _parse(last)).total_seconds() <= self.s.search_period_days * 86400:
+                return []
+            gap_from = last
+            kv_set(self.conn, KV_GAP_FROM, gap_from)
+            kv_set(self.conn, KV_GAP_PROGRESS, "{}")
+            log.warning("Перерыв в сборе с %s — включён добор (не глубже %d дн.)", gap_from, self.s.catchup_max_days)
+        progress = self._gap_progress()
+        period = min(self.s.catchup_max_days, math.ceil((now - _parse(gap_from)).total_seconds() / 86400) + 1)
+        base = sorted((t for t in tasks if t.mode == MODE_FRESH and progress.get(t.key) != -1),
+                      key=lambda t: (t.search_pass in COMPANY_PASSES, t.query_idx))
+        if not base:
+            kv_set(self.conn, KV_GAP_FROM, None)
+            kv_set(self.conn, KV_GAP_PROGRESS, None)
+            log.info("Добор после перерыва завершён: все запросы дочитаны до %s", gap_from)
+            return []
+        # page 0 of the long period is page 0 of the fresh task (same order, newest first) — no need to load it twice
+        return [replace(t, mode=MODE_CATCHUP, period_days=period, max_pages=DEEP_MAX_PAGES, stop_before=gap_from,
+                        next_page=max(1, int(progress.get(t.key, 0))), done=False) for t in base]
+
+    def _gap_progress(self) -> dict[str, int]:
+        try:
+            got = json.loads(kv_get(self.conn, KV_GAP_PROGRESS) or "{}")
+        except json.JSONDecodeError:
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _remember(self, task: SearchTask) -> None:
+        """Keep across sittings what a liveness or catch-up task has done."""
+        if task.mode == MODE_LIVENESS and task.done:
+            kv_set(self.conn, KV_LIVENESS_DONE, datetime.now(TZ).date().isoformat())
+        elif task.mode == MODE_CATCHUP:
+            progress = self._gap_progress()
+            progress[task.key] = -1 if task.done else task.next_page
+            kv_set(self.conn, KV_GAP_PROGRESS, json.dumps(progress, ensure_ascii=False))
 
     def _advance(self, task: SearchTask, page: SearchPage, new_here: int) -> None:
         task.next_page += 1
         if not page.has_next or not page.cards:
             task.done = True
-        elif task.next_page >= self.max_pages:
+        elif task.next_page >= (task.max_pages or self.max_pages):
             task.done = True
+        elif task.mode == MODE_LIVENESS:
+            return   # every page: the point is to see the known vacancies again
+        elif task.mode == MODE_CATCHUP:
+            oldest = min((_parse(c.published_at) for c in page.cards if c.published_at), default=None)
+            if oldest is not None and task.stop_before and oldest < _parse(task.stop_before):
+                task.done = True   # back in the days we had collected before the break
         elif self.deep:
             return   # a seed walks on: the known pages are the fresh ones, the unseen lie behind them
         elif new_here == 0 and task.next_page >= 1:
@@ -252,13 +343,19 @@ class Collector:
     def _store_cards(self, cards: list[VacancyCard], source: str, search_pass: str) -> int:
         new = 0
         kind = "company" if search_pass in COMPANY_PASSES else "vacancy"
+        in_search = search_pass != PASS_SIMILAR   # the responses page also lists vacancies that are closed (v9.59)
         with transaction(self.conn):
             for card in cards:
                 self.stats.cards_seen += 1
-                if repo.insert_card(self.conn, card, source, search_pass, lead_kind=kind):
+                if repo.insert_card(self.conn, card, source, search_pass, lead_kind=kind, seen_in_search=in_search):
                     new += 1
         self.stats.new_vacancies += new
         return new
+
+
+def _parse(iso: str) -> datetime:
+    dt = datetime.fromisoformat(iso)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 # --- CLI ----------------------------------------------------------------------------
