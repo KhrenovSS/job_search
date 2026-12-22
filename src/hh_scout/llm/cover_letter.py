@@ -31,7 +31,7 @@ from hh_scout.pipeline.rows import contact_email, is_defense, letter_key, needs_
 log = logging.getLogger(__name__)
 
 MIN_CHARS = 400
-MAX_CHARS = 3600  # v9.0: +the company line and the "easy to arrange" paragraph. Deliberately looser than the
+MAX_CHARS = 3800  # v9.60: +200 for the fixed contact paragraph (decision #91). Before that 3600 — v9.0: +the company line and the "easy to arrange" paragraph. Deliberately looser than the
 # 3400 the prompts aim at: a letter 100 chars over the guidance beats no letter at all, so this only stops rambling.
 MAX_DESCRIPTION_CHARS = 6000
 # the vacancy asks the applicant to name a figure; the letter answers "по объёму задач", never a number
@@ -48,7 +48,7 @@ REVIEW_PROMPT = "letter_review.md"  # v9.1: a second pass over every hh letter; 
 REVIEWED_KEYS = frozenset({"hh", "company"})
 # The profi ceiling was 1200 and threw away a perfectly good bid at 1492 (profi:93756285), leaving the order
 # with no text at all. Same reasoning as MAX_CHARS above: a bid a bit over the target beats no bid.
-LENGTH_LIMITS = {"hh": (MIN_CHARS, MAX_CHARS), "profi": (150, 1500), "company": (MIN_CHARS, 3000)}
+LENGTH_LIMITS = {"hh": (MIN_CHARS, MAX_CHARS), "profi": (150, 1500), "company": (MIN_CHARS, 3200)}
 # What the letter payload takes from the dossier: the facts and the guesses, not the researcher's own notes
 # (`sources`, `note` are meta-commentary the letter model was never told to ignore).
 DOSSIER_FIELDS = ("found", "what_they_do", "industry", "products", "sites", "scale", "automation_hooks")
@@ -228,7 +228,8 @@ def check_letter(text: str, row: sqlite3.Row, company: dict | None) -> str:
     if problem:
         return problem
     if letter_key(row) in REVIEWED_KEYS:
-        problem = letter_checks.signature_problem(text) or letter_checks.voice_problem(text)
+        problem = (letter_checks.signature_problem(text) or letter_checks.voice_problem(text)
+                   or letter_checks.contact_problem(text))
         if not problem and needs_email(row):
             problem = letter_checks.attachment_problem(text)   # no resume goes by e-mail (decision #70)
         if problem:

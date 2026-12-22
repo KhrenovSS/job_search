@@ -97,8 +97,15 @@ GREETING_RE = re.compile(r"\A\s*(?:здравствуйте|добрый\s+де�
 _IP_RE = re.compile(r"(?<![\w-])ИП(?![\w-])")
 OPENING_RULE = "opening:first-paragraph/подряд+(ИП|не в штат)/hh+company"
 
+# v9.60 (decision #91, owner 22.12.2026): he is often on site or travelling and the phone is out of reach, so every
+# letter says how to reach him — a message or an e-mail, answered within a day. The wording is fixed in the prompts;
+# the check only asks for its three anchors, so a letter is not thrown away over a comma.
+CONTACT_LINE = ("Я часто бываю на объектах и в командировках, телефон там не всегда доступен. Надёжнее написать в Telegram"
+                " или WhatsApp на этот номер либо на почту — стараюсь отвечать в течение суток.")
+CONTACT_RULE = "contact:telegram+whatsapp+в течение суток/before-signature"
+
 CODE_RULES = "\n".join((MONEY_RE.pattern, "|".join(BANNED), ROLE_ADDRESS_RE.pattern, PLURAL_VOICE_RE.pattern,
-                         ATTACHMENT_RE.pattern, "signature:4-lines/ИП/phone/email", OPENING_RULE))
+                         ATTACHMENT_RE.pattern, "signature:4-lines/ИП/phone/email", OPENING_RULE, CONTACT_RULE))
 
 
 def strip_role_address(text: str) -> str:
@@ -188,6 +195,14 @@ def attachment_problem(text: str) -> str:
         return ""
     return (f"письмо уходит по e-mail без резюме — «{m.group(0)}» обещает то, чего читатель не получит; всё об опыте "
             "должно быть в самом тексте, а про деньги — одна фраза без отсылки к резюме")
+
+
+def contact_problem(text: str) -> str:
+    """The letter must say how to reach the owner when the phone is off (decision #91)."""
+    low = text.lower()
+    if "telegram" in low and "whatsapp" in low and "в течение суток" in low:
+        return ""
+    return f"нет строки о связи — отдельным абзацем перед подписью, дословно: «{CONTACT_LINE}»"
 
 
 def signature_problem(text: str) -> str:

@@ -273,5 +273,7 @@ def test_stats_split_letters_by_the_rules_they_were_written_under():
     assert cut({"letter_at": "2026-11-23T16:55:00+00:00"}) == "23.11–24.11 (v9.56)"
     # v9.58 (decision #87): the company offer names the project closest to what the company makes — a fourth band
     assert cut({"letter_at": "2026-11-24T15:51:19+00:00"}) == "23.11–24.11 (v9.56)"
-    assert cut({"letter_at": "2026-12-01T08:00:00+00:00"}) == "с 24.11 (v9.58)"
+    assert cut({"letter_at": "2026-12-01T08:00:00+00:00"}) == "24.11–22.12 (v9.58)"
+    # v9.60 (decision #91): the contact paragraph — a fifth band
+    assert cut({"letter_at": "2026-12-22T06:40:00+00:00"}) == "с 22.12 (v9.60)"
     assert cut({"letter_at": None}) is None

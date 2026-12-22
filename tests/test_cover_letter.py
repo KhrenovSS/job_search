@@ -6,13 +6,14 @@ import respx
 from hh_scout.config import Settings
 from hh_scout.db import connect, migrate
 from hh_scout.llm.bridge_client import BridgeClient
+from hh_scout.llm import letter_checks
 from hh_scout.llm import cover_letter as cover_letter_mod
 from hh_scout.llm.cover_letter import CoverLetterWriter, dossier_for_letter, letter_payload, rules_hash, usable_letter
 from hh_scout.llm.schemas import CompanyBrief
 from hh_scout.pipeline import repo
 
 
-SIGNATURE = "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
+SIGNATURE = "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
 # decision #85: the format stands in the first sentence — a response without it is refused by code
 OPENING = "Пишу по вакансии с предложением не в штат, а на подряд: работаю по ИП и беру программную часть. "
 GOOD = "Здравствуйте.\n" + OPENING + "Опыт CODESYS и MasterSCADA. " * 30 + SIGNATURE
@@ -210,7 +211,7 @@ def test_code_checks_catch_money_and_cliches():
     # the signature is checked by code too (decision #46 said no regex could *repair* it; it can refuse it)
     assert "подпис" in check_letter("Здравствуйте. Работаю по ИП.\n\nИван Иванов\n+7 900 123-45-67", row, None)
     # since decision #58 the e-mail is the fourth line — the old three-line signature is refused
-    three = "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67"
+    three = "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67"
     assert "e-mail" in check_letter("Здравствуйте. Работаю по ИП." + three, row, None)
     assert "телефон" in check_letter("Здравствуйте. Работаю по ИП.\n\nИван Иванов\nработаю по ИП\nivan@example.ru\nivan@example.ru", row, None)
     # a phone, an e-mail, a vacancy id, a year and «100 %» are not money
@@ -564,3 +565,16 @@ def test_a_response_names_the_contract_format_in_its_first_sentence():
                         "вашего контракта на диспетчеризацию." + SIGNATURE, offer_row, None) == ""
     assert letter_checks.OPENING_RULE in letter_checks.CODE_RULES   # stored letters go stale with the rule (#50)
 
+
+
+def test_a_letter_without_the_contact_paragraph_is_sent_back():
+    """v9.60 (decision #91): the owner is often on site, the phone is off — every letter says to write instead."""
+    from hh_scout.llm import letter_checks as lc
+
+    assert "строки о связи" in lc.contact_problem("Здравствуйте. Беру программную часть.\n\nИван\nработаю по договору (ИП)")
+    assert lc.contact_problem("Текст.\n\n" + lc.CONTACT_LINE + "\n\nИван") == ""
+    assert lc.CONTACT_RULE in lc.CODE_RULES                       # letters in the queue are rewritten
+    for name in ("cover_letter.md", "company_offer.md", "letter_review.md"):
+        text = (cover_letter_mod.PROMPTS_DIR / name).read_text(encoding="utf-8") if hasattr(cover_letter_mod, "PROMPTS_DIR") else \
+            open(f"prompts/{name}", encoding="utf-8").read()
+        assert lc.CONTACT_LINE in text, name

@@ -5,6 +5,7 @@ import json
 import httpx
 import respx
 
+from hh_scout.llm import letter_checks
 from hh_scout.config import Settings
 from hh_scout.db import MIGRATIONS, connect, migrate
 from hh_scout.llm.bridge_client import BridgeClient
@@ -158,7 +159,7 @@ def test_company_letter_uses_its_own_prompt_stamp_and_payload(tmp_path):
     assert "salary_stated" not in p and "salary_note" not in p
     assert rules_hash(s, "company") not in ("", rules_hash(s, "hh"))
     good = "Здравствуйте.\n" + "Пишу с предложением подряда: работаю по ИП. " + "Собираете шкафы управления, беру программу под каждый. " * 25 + \
-           "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
+           "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
     route = respx.post("http://bridge.test/complete").mock(return_value=httpx.Response(200, json={"text": good, "cost_usd": 0.01}))
     w = CoverLetterWriter(s, conn, BridgeClient(s, sleep=lambda x: None))
     assert w.run().written == 1
@@ -249,7 +250,7 @@ def test_letter_stage_skips_a_catalogue_company_without_an_email_and_writes_for_
     _owen_row(conn, 11, "owen:11", ["vk@firm.ru"])
     _owen_row(conn, 12, "owen:12", [])
     good = "Здравствуйте.\n" + "Пишу с предложением подряда: работаю по ИП. " + "Ведёте проекты на ОВЕН, беру программную часть под ваши шкафы. " * 25 + \
-           "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
+           "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
     route = respx.post("http://bridge.test/complete").mock(return_value=httpx.Response(200, json={"text": good, "cost_usd": 0.01}))
     w = CoverLetterWriter(s, conn, BridgeClient(s, sleep=lambda x: None))
     stats = w.run()
