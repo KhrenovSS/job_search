@@ -11,7 +11,7 @@ stale-page rule itself (v9.62, decision #93) — this is for cards that went out
 Browser rules apply: ONE Marionette session, so the service must not be collecting
 (`bash scripts/svc.sh status` → «сбор идёт: нет»); the script refuses to start otherwise. Read-only on hh.ru.
 
-    .venv/bin/python scripts/recheck_open_leads.py [--min-age-days 1] [--budget N] [--dry-run]
+    .venv/bin/python scripts/recheck_open_leads.py [--min-age-days 1] [--budget N] [--until ЧЧ:ММ] [--dry-run]
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import asyncio
 import logging
 import random
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -30,7 +31,7 @@ from hh_scout.browser.bursts import run_in_bursts                               
 from hh_scout.browser.hh_pages import (PageFormatError, looks_like_vacancy_page, parse_vacancy,   # noqa: E402
                                        redirect_host, vacancy_url)
 from hh_scout.browser.session import BrowserSession, HHBlocked, PageIncomplete, WindowRegistry     # noqa: E402
-from hh_scout.config import load_settings                                               # noqa: E402
+from hh_scout.config import TZ, load_settings                                               # noqa: E402
 from hh_scout.db import open_db, utcnow                                                 # noqa: E402
 from hh_scout.logging_setup import setup_logging                                        # noqa: E402
 from hh_scout.pipeline import repo                                                      # noqa: E402
@@ -55,6 +56,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--min-age-days", type=float, default=1.0, help="перечитывать страницы старше стольких суток (по умолчанию 1)")
     ap.add_argument("--budget", type=int, default=None, help="потолок загрузок страниц (по умолчанию — сколько карточек, не больше остатка дня)")
+    ap.add_argument("--until", default=None, metavar="ЧЧ:ММ",
+                    help="не открывать новых страниц после этого местного времени (чтобы не занять браузер к плановому подходу)")
     ap.add_argument("--dry-run", action="store_true", help="только показать, что было бы перечитано")
     args = ap.parse_args()
     settings = load_settings()
@@ -114,6 +117,14 @@ def main() -> int:
                  "в архиве" if detail.archived else "уже есть отклик" if detail.applied else "открыта")
         return bool(queue)
 
+    until = None
+    if args.until:
+        hh, mm = (int(x) for x in args.until.split(":"))
+        until = datetime.now(TZ).replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+    def should_stop() -> bool:
+        return until is not None and datetime.now(TZ) >= until
+
     run_id = repo.start_run(conn, "manual")
     rng = random.Random()
     registry = WindowRegistry(conn, reap=True)
@@ -127,7 +138,7 @@ def main() -> int:
     try:
         bs = run_in_bursts(step, session_factory=lambda b: BrowserSession(settings, page_budget=b, rng=rng, registry=registry),
                            budget=budget, policy=pacing.policy_from_settings(settings), rng=rng, after_burst=after_burst,
-                           label="перечитывание")
+                           should_stop=should_stop, label="перечитывание")
         loads = bs.page_loads
     except Exception as e:  # noqa: BLE001 — whatever was read is still folded and counted
         status, error = "failed", str(e)[:500]
