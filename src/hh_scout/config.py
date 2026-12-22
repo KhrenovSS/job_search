@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # (measured 19.09: 0-1 days old -> 0 % answered, 9-10 days -> 78-82 %). Reported separately instead.
     outcome_mature_days: int = 5
     low_priority_ttl_days: int = 3  # triage priority 3 cards still unopened after this many days are dropped
+    # v9.62 (decision #93): an hh.ru lead whose vacancy page was read more than this many days ago is held back —
+    # no evaluation, no letter, no card — until a sitting re-reads the page (archived → `skipped/archived`).
+    # The re-read is an ordinary vacancy page load inside the sitting's budget. 0 = off.
+    details_stale_days: int = 3
     # One lead per company: further vacancies of an employer that already got a lead are skipped (duplicate_employer)
     # for this many days after the lead was sent; 0 = forever. Same-employer twins inside one digest always collapse to one.
     employer_repeat_days: int = 90

@@ -27,7 +27,7 @@ CHANNEL="case when v.site = 'trudvsem' then 'Работа России' when v.s
            when v.search_pass = 'profi' then 'profi' when v.search_pass = 'similar' then 'похожие'
            else 'вакансия hh' end"
 # Очередь — то же, что видит `repo.lead_queue`: выше порога или добрано дневным минимумом.
-IN_QUEUE="v.status='evaluated' and (e.total >= $THRESHOLD or e.floor = 1)"
+IN_QUEUE="v.status='evaluated' and v.recheck = 0 and (e.total >= $THRESHOLD or e.floor = 1)"
 
 echo "=== Сейчас: $(date '+%d.%m %H:%M') ==="
 echo "код: $(git log -1 --format='%h %ad %s' --date=format:'%d.%m %H:%M' 2>/dev/null | cut -c1-110)"

@@ -278,3 +278,56 @@ def test_details_keeps_an_incomplete_page_in_the_queue_and_goes_on(monkeypatch, 
     assert [u.rsplit("/", 1)[1] for u in loads] == ["1", "2", "3"]
     assert repo.count_by_status(conn) == {"prefiltered": 2, "to_fetch": 1}
     assert stats.outcomes["incomplete"] == 1 and stats.outcomes["prefiltered"] == 2 and stats.stopped_reason is None
+
+
+def _stale(conn, hh_id, status, days_ago, total=None):
+    """An hh.ru row whose vacancy page was read `days_ago` days ago (v9.62)."""
+    from datetime import datetime, timedelta, timezone
+    read_at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
+    conn.execute("INSERT INTO vacancies(hh_id,title,url,source,search_pass,status,raw_json,published_at,first_seen_at,updated_at,details_at) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (hh_id, "t", "u", "s", "regional", status, "{}", "2026-09-08", read_at, read_at, read_at))
+    if total is not None:
+        vid = conn.execute("SELECT id FROM vacancies WHERE hh_id = ?", (hh_id,)).fetchone()[0]
+        conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,total,ip_gph_possible,verdict,created_at) "
+                     "VALUES (?,?,?,?,?,?,?,?)", (vid, total, 0, 0, total, "maybe", "v", read_at))
+
+
+def test_a_page_read_long_ago_is_read_again_before_the_lead_goes_out(monkeypatch, vacancy_state):
+    """v9.62 (№93): старая страница → лид придержан; перечитали: в архиве — skipped, открыта — идёт дальше как был."""
+    from hh_scout.browser import pacing
+    monkeypatch.setattr(pacing, "sleep", lambda s: None)
+    conn = _db_with([("555", 3)])
+    _stale(conn, "136519902", "evaluated", 20, total=80)   # a lead in the queue, page three weeks old
+    _stale(conn, "999", "prefiltered", 20)                 # waits for evaluation, page three weeks old → archived by now
+    _stale(conn, "111", "evaluated", 1, total=80)          # read yesterday — trusted
+    _stale(conn, "222", "evaluated", 20, total=10)         # below the threshold: no card either way, no page spent
+    settings = Settings(_env_file=None)
+    assert repo.mark_stale_details(conn, settings.details_stale_days, settings.score_threshold) == 2
+    assert [r["hh_id"] for r in repo.lead_queue(conn, settings.score_threshold)] == ["111"]       # the held lead is out
+    assert [r["hh_id"] for r in repo.list_vacancies(conn, "prefiltered", released_only=True)] == []
+    archived = json.loads(json.dumps(vacancy_state))
+    archived["vacancyView"]["vacancyId"] = 999
+    archived["vacancyView"]["status"]["archived"] = True
+    fresh = json.loads(json.dumps(vacancy_state))
+    fresh["vacancyView"]["vacancyId"] = 555
+    states = {"136519902": vacancy_state, "999": archived, "555": fresh}
+    loads = []
+    f = DetailsFetcher(settings, conn, session_factory=lambda b: FakeSession(b, states, loads), rng=random.Random(0), page_budget=10)
+    stats = f.run()
+    assert [u.rsplit("/", 1)[1] for u in loads] == ["136519902", "999", "555"]   # held leads before any new card
+    rows = {r["hh_id"]: r for r in conn.execute("SELECT * FROM vacancies")}
+    assert (rows["136519902"]["status"], rows["136519902"]["recheck"], rows["136519902"]["raw_json"]) == ("evaluated", 0, "{}")
+    assert (rows["999"]["status"], rows["999"]["skip_reason"], rows["999"]["recheck"]) == ("skipped", "archived", 0)
+    assert rows["555"]["status"] == "prefiltered" and rows["555"]["details_at"]
+    assert stats.outcomes["recheck_open"] == 1 and stats.outcomes["recheck_archived"] == 1
+    assert sum(stats.channels.values()) == 1                                       # shares count new cards only
+    assert sorted(r["hh_id"] for r in repo.lead_queue(conn, settings.score_threshold)) == ["111", "136519902"]
+    assert repo.mark_stale_details(conn, settings.details_stale_days, settings.score_threshold) == 0   # just read
+
+
+def test_the_stale_page_rule_can_be_switched_off():
+    conn = _db_with([])
+    _stale(conn, "1", "evaluated", 20, total=80)
+    assert repo.mark_stale_details(conn, 3, 40) == 1 and repo.lead_queue(conn, 40) == []
+    assert repo.mark_stale_details(conn, 0, 40) == 0
+    assert [r["hh_id"] for r in repo.lead_queue(conn, 40)] == ["1"]

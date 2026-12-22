@@ -9,6 +9,8 @@ A page without `HH-Lux-InitialState` stops the stage as a block (`HHBlocked`) un
 then it is one odd page → `evaluation_failed/no_vacancy_view`, and the stage goes on (v9.34). A page that landed
 outside hh.ru (a «Работа России» vacancy hh.ru redirects to trudvsem.ru) is `skipped/redirect:<host>` (v9.35).
 A page that never came in whole (`PageIncomplete`, v9.39) stays `to_fetch` for the next sitting; the stage goes on.
+Before any new page the stage re-reads the pages of leads held as stale (`recheck = 1`, v9.62, decision #93): a lead
+whose page was read more than `DETAILS_STALE_DAYS` ago does not reach the chat until its vacancy is seen open again.
 
 CLI:  python -m hh_scout.pipeline.details [--budget N] [--gap-scale X] [--no-gaps]
 """
@@ -66,6 +68,7 @@ class DetailsFetcher:
         self.page_loads_before = page_loads_before   # the run's earlier stages; `runs.page_loads` is a total
         self.stats = DetailsStats()
         self._done: set[str] = set()
+        self._recheck: set[str] = set()              # hh_ids handed out as re-reads this stage (v9.62)
         self._shares = settings.details_channel_shares_map
         if self._shares and "vacancy" not in self._shares:
             self._shares["vacancy"] = max(0.0, 1.0 - sum(self._shares.values()))
@@ -86,6 +89,11 @@ class DetailsFetcher:
         return heads[best]
 
     def _next(self) -> sqlite3.Row | None:
+        # v9.62: a held lead first — it is one page away from the chat, a new card is three stages away
+        for row in repo.stale_details(self.conn):
+            if row["hh_id"] not in self._done:
+                self._recheck.add(row["hh_id"])
+                return row
         # `site='hh'`: only an hh.ru row has a vacancy page; a catalogue company here would burn a page load
         # on a URL that cannot exist (v9.14).
         rows = [r for r in repo.list_vacancies(self.conn, "to_fetch", site="hh") if r["hh_id"] not in self._done]
@@ -119,7 +127,7 @@ class DetailsFetcher:
             host = redirect_host(e.url)
             if host:
                 self._done.add(hh_id)
-                self.stats.channels[self._channel(row)] += 1
+                self._count_page(row)
                 log.warning("Вакансия %s: hh.ru перенаправил на %s — внешняя вакансия, помечаю skipped", hh_id, host)
                 with self.conn:
                     repo.set_status(self.conn, hh_id, "skipped", f"redirect:{host}")
@@ -131,16 +139,23 @@ class DetailsFetcher:
             if not looks_like_vacancy_page(e.title):
                 raise
             self._done.add(hh_id)
-            self.stats.channels[self._channel(row)] += 1
+            self._count_page(row)
             log.warning("Вакансия %s: страница без HH-Lux-InitialState (заголовок %r) — помечаю evaluation_failed", hh_id, e.title)
             return self._fail_format(hh_id)
         self._done.add(hh_id)
-        self.stats.channels[self._channel(row)] += 1
+        self._count_page(row)
         try:
             detail = parse_vacancy(state)
         except PageFormatError as e:
             log.warning("Вакансия %s: %s — помечаю evaluation_failed", hh_id, e)
             return self._fail_format(hh_id)
+        if hh_id in self._recheck:
+            with self.conn:
+                verdict = repo.confirm_details(self.conn, detail)
+            self.stats.outcomes["recheck_open" if verdict == "open" else f"recheck_{verdict}"] += 1
+            log.info("Вакансия %s «%s»: страница перечитана → %s", hh_id, detail.title[:50],
+                     "открыта, лид идёт дальше" if verdict == "open" else f"skipped/{verdict}")
+            return self._next() is not None
         with self.conn:
             status = repo.save_details(self.conn, detail)
             region = blocked_region(detail.area_path) if status == "prefiltered" else None
@@ -159,6 +174,11 @@ class DetailsFetcher:
                  len(detail.description_text), len(detail.key_skills))
         return self._next() is not None
 
+    def _count_page(self, row: sqlite3.Row) -> None:
+        """Channel shares divide the pages of new cards; a re-read is outside them."""
+        if row["hh_id"] not in self._recheck:
+            self.stats.channels[self._channel(row)] += 1
+
     def _fail_format(self, hh_id: str) -> bool:
         """The page is not a usable vacancy view: park the row, count it, and say whether the queue goes on."""
         with self.conn:
@@ -167,7 +187,13 @@ class DetailsFetcher:
         return self._next() is not None
 
     def run(self, run_id: int | None = None) -> DetailsStats:
-        pending = len(repo.list_vacancies(self.conn, "to_fetch"))
+        with self.conn:
+            held = repo.mark_stale_details(self.conn, self.s.details_stale_days, self.s.score_threshold)
+        stale = len(repo.stale_details(self.conn))
+        if stale:
+            log.info("Страницы старше %d дн. — перечитать перед отправкой: %d (новых в этом подходе %d)",
+                     self.s.details_stale_days, stale, held)
+        pending = len(repo.list_vacancies(self.conn, "to_fetch")) + stale
         log.info("Описаний к загрузке: %d, бюджет %d", pending, self.page_budget)
         if pending == 0:
             return self.stats

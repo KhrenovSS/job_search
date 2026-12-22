@@ -33,6 +33,7 @@ from hh_scout.pipeline import dedup, plant, prefilter, repo
 from hh_scout.pipeline.budget import daily_cap
 from hh_scout.pipeline.collector import Collector
 from hh_scout.pipeline.details import DetailsFetcher
+from hh_scout.pipeline.digest_builder import hold_stale
 from hh_scout.pipeline.profi_collector import ProfiCollector
 from hh_scout.profi.pages import ProfiBlocked
 from hh_scout.sources import trudvsem
@@ -52,6 +53,8 @@ class CrawlReport:
     cards_seen: int = 0
     not_logged_in: bool = False
     format_errors: int = 0
+    rechecked: int = 0                 # stale vacancy pages re-read before the lead goes out (v9.62)
+    recheck_gone: int = 0              # ... of which archived or already answered
     incomplete_pages: int = 0          # hh.ru pages that never came in whole (search + vacancy; v9.39) — a remark, not an error
     prefiltered_pass: int = 0
     triage_open: int = 0
@@ -101,6 +104,8 @@ class CrawlReport:
                          + (f" · щитовиков новых {self.trudvsem_company_new}" if self.trudvsem_company_new else ""))
         if self.trudvsem_error:
             lines.append(f"Работа России: {self.trudvsem_error}")
+        if self.rechecked:
+            lines.append(f"Перечитано старых страниц: {self.rechecked} · уже в архиве: {self.recheck_gone}")
         if self.incomplete_pages:
             lines.append(f"⚠️ страниц не дочитано: {self.incomplete_pages}")
         if self.browser_error:
@@ -295,6 +300,8 @@ def run_crawl(settings: Settings, db_path: Path | str, trigger: str = "manual", 
         report.details = done.get("prefiltered", 0)
         report.format_errors = done.get("format_error", 0)
         report.incomplete_pages += done.get("incomplete", 0)
+        report.recheck_gone = sum(n for k, n in done.items() if k.startswith("recheck_") and k != "recheck_open")
+        report.rechecked = done.get("recheck_open", 0) + report.recheck_gone
         report.duplicate_employers += done.get("duplicate_employer", 0)
 
     # 4b. company leads from the ОВЕН catalogue enter evaluation a few per day (v9.13) — DB only
@@ -333,6 +340,14 @@ def run_crawl(settings: Settings, db_path: Path | str, trigger: str = "manual", 
         except Exception as e:  # noqa: BLE001
             log.exception("Допуск эксплуатантов из пула упал")
             report.errors.append(f"эксплуатанты: {e}")
+
+    # 4d. a page read long ago is no ground for a letter (v9.62, decision #93): hold such rows before the bridge sees
+    # them — the pool admissions of 4c included; the next sitting's details stage re-reads their pages first.
+    try:
+        hold_stale(conn, settings)
+    except Exception as e:  # noqa: BLE001
+        log.exception("Удержание лидов со старой страницей упало")
+        report.errors.append(f"старые страницы: {e}")
 
     # 5. evaluate + 6. letters (bridge)
     if report.bridge_error is None:

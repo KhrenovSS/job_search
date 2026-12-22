@@ -18,6 +18,8 @@
   `plant` / `panel`, а не в отказ; котельные и ИТП — лид со штрафом 15;
 - **одна компания — один лид**, и между видами «вакансия» / «компания» (№84); отклик владельца по любой карточке
   закрывает компанию на `EMPLOYER_REPEAT_DAYS`;
+- **страница старше `DETAILS_STALE_DAYS` (3 дня)** — лид hh придержан, пока подход не перечитает её; в архиве — карточки
+  нет (№93);
 - **письмо**: от первого лица единственного числа, только подряд по ИП, ни одной суммы, первая фраза — формат вместе с делом
   компании: отклик — «не в штат, а на подряд: работаю по ИП», предложение компании — «с предложением подряда: работаю по ИП» (№85),
   финал с конкретным шагом, перед подписью — фиксированная строка о связи (Telegram / WhatsApp / почта, №91); по e-mail — без отсылок к резюме. Канон — `prompts/cover_letter.md`, `company_offer.md`,
@@ -114,7 +116,7 @@ src/hh_scout/
   config.py        Settings из .env (порог, веса, лимиты, окна, ритм, токены) + константы: SEARCH_QUERIES (5),
                    REGION_NAMES (48 — запасной путь при SEARCH_ALL_RUSSIA=false; по умолчанию ищем по всей России),
                    TITLE_STOP/KEEP/REQUIRED_ANY, COMPANY_QUERIES (пары «канал, запрос» для panel/design; номер пары = `search:<n>`), TRUDVSEM_QUERIES (v9.25) + TRUDVSEM_COMPANY_QUERIES (v9.40), ZAKUPKI_QUERIES (v9.26);  logging_setup.py — логи в stdout/journald
-  db.py            SQLite (автокоммит, WAL), миграции _m001…_m019 (PRAGMA user_version), kv_get/kv_set, transaction(),
+  db.py            SQLite (автокоммит, WAL), миграции _m001…_m020 (PRAGMA user_version), kv_get/kv_set, transaction(),
                    backup() — ночная копия в data/backups/ (7 штук)
   main.py          сервис: aiogram polling + планировщик; первый старт помечает превью как sent
   scheduler.py     дайджест по cron, подход на каждое окно `CRAWL_WINDOWS` (случайный старт, доля лимита), восстановление из kv,

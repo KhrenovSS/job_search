@@ -389,13 +389,13 @@ def save_details(conn: sqlite3.Connection, detail: VacancyDetail) -> str:
                   accept_temporary = MAX(accept_temporary, ?),
                   civil_law_contracts = COALESCE(?, civil_law_contracts),
                   salary_from = ?, salary_to = ?, salary_raw = COALESCE(?, salary_raw),
-                  applied = MAX(applied, ?), status = ?, skip_reason = ?, updated_at = ?
+                  applied = MAX(applied, ?), status = ?, skip_reason = ?, updated_at = ?, details_at = ?, recheck = 0
            WHERE hh_id = ?""",
         (json.dumps(trim_vacancy_view(detail.raw), ensure_ascii=False), detail.title, detail.employer, detail.employer_id, detail.area_name,
          detail.area_path, detail.work_format, detail.employment,
          int(detail.accept_temporary), _contracts_json(detail.civil_law_contracts), sal.from_net, sal.to_net,
          json.dumps(detail.compensation, ensure_ascii=False) if detail.compensation else None,
-         int(detail.applied), status, reason, utcnow(), detail.hh_id),
+         int(detail.applied), status, reason, utcnow(), utcnow(), detail.hh_id),
     )
     company = detail.raw.get("company") if isinstance(detail.raw.get("company"), dict) else {}
     record_contacts(conn, detail.employer_id, urls=[company.get("companySiteUrl")])
@@ -601,12 +601,55 @@ def count_by_status(conn: sqlite3.Connection) -> dict[str, int]:
     return {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) n FROM vacancies GROUP BY status")}
 
 
+# --- a page read long ago is read again before the lead goes anywhere (v9.62, decision #93) ----------------------
+
+def mark_stale_details(conn: sqlite3.Connection, days: int, threshold: int) -> int:
+    """Hold the hh.ru rows on their way to the chat whose vacancy page is older than `days`: everything waiting for
+    evaluation and every lead in the queue. Held (`recheck = 1`) rows are invisible to the evaluator and the queue
+    until `DetailsFetcher` re-reads the page. `days <= 0` switches the rule off and lets everything go. Returns how
+    many rows were newly held."""
+    if days <= 0:
+        conn.execute("UPDATE vacancies SET recheck = 0 WHERE recheck = 1")
+        return 0
+    cur = conn.execute(
+        """UPDATE vacancies SET recheck = 1
+            WHERE site = 'hh' AND recheck = 0 AND raw_json IS NOT NULL AND COALESCE(details_at, first_seen_at) < ?
+              AND (status = 'prefiltered'
+                   OR (status = 'evaluated' AND id IN (SELECT vacancy_id FROM evaluations WHERE total >= ? OR floor = 1)))""",
+        (_ago(days), threshold))
+    return cur.rowcount
+
+
+def stale_details(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Held rows, the nearest to the chat first: queued leads by score, then the ones still to be evaluated."""
+    return conn.execute(
+        """SELECT v.* FROM vacancies v LEFT JOIN evaluations e ON e.vacancy_id = v.id
+            WHERE v.recheck = 1 AND v.site = 'hh' AND v.status IN ('prefiltered', 'evaluated')
+            ORDER BY (v.status = 'evaluated') DESC, e.total DESC, v.first_seen_at DESC, v.id""").fetchall()
+
+
+def confirm_details(conn: sqlite3.Connection, detail: VacancyDetail) -> str:
+    """A re-read page: a vacancy that is gone (or already answered) leaves as on a first read, an open one is
+    released as it was — status, evaluation and letter untouched. Returns 'open' or the skip reason."""
+    now = utcnow()
+    reason = "applied" if detail.applied else "archived" if detail.archived else None
+    if reason:
+        conn.execute("UPDATE vacancies SET status = 'skipped', skip_reason = ?, applied = MAX(applied, ?), recheck = 0, "
+                     "details_at = ?, updated_at = ? WHERE hh_id = ?", (reason, int(detail.applied), now, now, detail.hh_id))
+        return reason
+    conn.execute("UPDATE vacancies SET recheck = 0, details_at = ? WHERE hh_id = ?", (now, detail.hh_id))
+    return "open"
+
+
 def list_vacancies(conn: sqlite3.Connection, status: str, limit: int | None = None,
-                   site: str | None = None) -> list[sqlite3.Row]:
+                   site: str | None = None, *, released_only: bool = False) -> list[sqlite3.Row]:
     """Rows in `status`, best first. `site` narrows to one source — the vacancy stages (prefilter, details) pass
-    `'hh'`, because only hh.ru rows have a vacancy page to open (v9.14)."""
+    `'hh'`, because only hh.ru rows have a vacancy page to open (v9.14). `released_only` leaves out the rows held
+    until their page is re-read (v9.62) — the evaluator's view."""
     sql = "SELECT * FROM vacancies WHERE status = ?"
     params: list = [status]
+    if released_only:
+        sql += " AND recheck = 0"
     if site:
         sql += " AND site = ?"
         params.append(site)
@@ -857,7 +900,8 @@ def _lead_select(extra: str = "") -> str:
 # A row taken by the daily floor (`e.floor = 1`, decision #52) is in the queue whatever its score.
 # v9.38 (decision #74): a company kind the owner prefers (panel builders, design bureaus, integrators) adds
 # `config.KIND_PRIORITY_BONUS` points to the order — the score and the threshold stay as they are.
-IN_QUEUE_SQL = "v.status = 'evaluated' AND (e.total >= ? OR e.floor = 1)"
+# `v.recheck = 0`: a lead whose page must be re-read first is not in the queue yet (v9.62, decision #93)
+IN_QUEUE_SQL = "v.status = 'evaluated' AND v.recheck = 0 AND (e.total >= ? OR e.floor = 1)"
 _WAITING_DAYS_SQL = "CAST(julianday('now') - julianday(e.created_at) AS INTEGER)"
 _KIND_BONUS_SQL = ("(CASE e.company_kind " + " ".join(f"WHEN '{k}' THEN {int(v)}" for k, v in KIND_PRIORITY_BONUS.items())
                    + " ELSE 0 END)") if KIND_PRIORITY_BONUS else "0"

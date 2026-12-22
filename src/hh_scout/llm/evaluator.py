@@ -164,7 +164,7 @@ class Evaluator:
         self.stats = EvalStats()
 
     def run(self, limit: int | None = None) -> EvalStats:
-        rows = repo.list_vacancies(self.conn, "prefiltered", limit)
+        rows = repo.list_vacancies(self.conn, "prefiltered", limit, released_only=True)   # v9.62: held rows wait for their page
         if not rows:
             log.info("Оценивать нечего (нет prefiltered)")
             return self.stats

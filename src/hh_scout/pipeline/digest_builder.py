@@ -76,6 +76,16 @@ def skip_unreachable(conn: sqlite3.Connection, settings: Settings) -> int:
     return len(rows)
 
 
+def hold_stale(conn: sqlite3.Connection, settings: Settings) -> int:
+    """Take out of the queue the hh.ru leads whose vacancy page is older than `DETAILS_STALE_DAYS` (v9.62,
+    decision #93): they come back when a sitting has re-read the page. Called at every door to the chat."""
+    with conn:
+        held = repo.mark_stale_details(conn, settings.details_stale_days, settings.score_threshold)
+    if held:
+        log.info("Придержано до перечитывания страницы (старше %d дн.): %d", settings.details_stale_days, held)
+    return held
+
+
 def skip_defense(conn: sqlite3.Connection, settings: Settings) -> int:
     """Defence enterprises leave the queue right before a send (decision #72) — the send-side guard behind the name
     rule, the model flags and the dossier: a lead evaluated before the rule existed, a dossier researched after the
@@ -124,6 +134,7 @@ def plan_digest(conn: sqlite3.Connection, settings: Settings) -> DigestPlan:
     dedup.dedupe_evaluated(conn, settings)  # one lead per company (writes skipped/duplicate_employer; idempotent)
     skip_unreachable(conn, settings)        # a catalogue company without an e-mail is no lead (decision #56)
     skip_defense(conn, settings)            # a defence enterprise is no lead (decision #72)
+    hold_stale(conn, settings)              # a page read long ago is re-read first (decision #93)
     with conn:
         gone = repo.expire_queue(conn, settings.queue_ttl_days)
     if gone:

@@ -454,6 +454,20 @@ def _m019_last_seen(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE vacancies SET last_seen_at = first_seen_at, published_last = published_at")
 
 
+def _m020_details_at(conn: sqlite3.Connection) -> None:
+    """v9.62 (decision #93): when the vacancy page was last read, and whether it must be read again before the lead
+    goes anywhere.
+
+    A page read weeks ago said nothing about today: after the bridge outage of December 2026 half of a day's cards
+    were found three weeks earlier, and part of those vacancies were already in the archive. `details_at` is written
+    by `repo.save_details` and `repo.confirm_details`; `recheck = 1` holds an hh.ru row out of evaluation, letters and
+    the chat until a sitting re-reads its page (`repo.mark_stale_details`). Backfilled with the first sighting — the
+    oldest the page can be, so an old row is re-read once rather than trusted."""
+    conn.execute("ALTER TABLE vacancies ADD COLUMN details_at TEXT")
+    conn.execute("ALTER TABLE vacancies ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0")
+    conn.execute("UPDATE vacancies SET details_at = first_seen_at WHERE site = 'hh' AND raw_json IS NOT NULL")
+
+
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_initial,
     _m002_triage_columns,
@@ -474,6 +488,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m017_area_path,
     _m018_employer_casefold_index,
     _m019_last_seen,
+    _m020_details_at,
 ]
 
 
