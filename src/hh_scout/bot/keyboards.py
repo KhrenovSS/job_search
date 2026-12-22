@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+# `archived` (v9.61, decision #92) is not a judgement of the lead: the vacancy was closed before the owner could answer.
+REASON_ARCHIVED = "archived"
 REASONS = [("salary", "💰 зарплата"), ("format", "🏢 формат"), ("stack", "🔧 не мой стек"), ("agency", "🏷 агентство"),
-           ("text", "✍️ своими словами"), ("skip", "пропустить")]
+           (REASON_ARCHIVED, "🗄 в архиве / закрыта"), ("text", "✍️ своими словами"), ("skip", "пропустить")]
 
 
 def vote_kb(vacancy_id: int, *, liked: bool = False, deferred: bool = False) -> InlineKeyboardMarkup:
@@ -29,10 +31,8 @@ def outcome_kb(vacancy_id: int, chosen: str | None = None) -> InlineKeyboardMark
 
 
 def reason_kb(vacancy_id: int) -> InlineKeyboardMarkup:
-    row1 = [InlineKeyboardButton(text=label, callback_data=f"fbr:{vacancy_id}:{code}") for code, label in REASONS[:2]]
-    row2 = [InlineKeyboardButton(text=label, callback_data=f"fbr:{vacancy_id}:{code}") for code, label in REASONS[2:4]]
-    row3 = [InlineKeyboardButton(text=label, callback_data=f"fbr:{vacancy_id}:{code}") for code, label in REASONS[4:]]
-    return InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3])
+    buttons = [InlineKeyboardButton(text=label, callback_data=f"fbr:{vacancy_id}:{code}") for code, label in REASONS]
+    return InlineKeyboardMarkup(inline_keyboard=[buttons[i:i + 2] for i in range(0, len(buttons), 2)])
 
 
 def done_kb(label: str = "✓ учтено") -> InlineKeyboardMarkup:

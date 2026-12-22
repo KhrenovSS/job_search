@@ -292,7 +292,8 @@ COLLAPSED_LABELS = {
     "disliked": "👎 Мимо",
     "closed_stale": "⌛ Устарело",
 }
-_REASON_RU = {"salary": "зарплата", "format": "формат", "stack": "не мой стек", "agency": "агентство"}
+_REASON_RU = {"salary": "зарплата", "format": "формат", "stack": "не мой стек", "agency": "агентство",
+              "archived": "вакансия в архиве"}
 
 
 MAIL_OUTCOME_RU = {"answered": "💬 ответили", "invited": "🤝 разговор", "refused": "🚫 отказ"}

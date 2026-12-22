@@ -88,7 +88,24 @@ def test_feedback_roundtrip_and_callbacks():
     assert parse_callback("garbage") is None and parse_callback("fb:x:up") is None
     kb = vote_kb(5)
     assert [b.callback_data for b in kb.inline_keyboard[0]] == ["fb:5:up", "fb:5:down"]
-    assert [b.callback_data for b in reason_kb(5).inline_keyboard[2]] == ["fbr:5:text", "fbr:5:skip"]
+    rows = [[b.callback_data for b in row] for row in reason_kb(5).inline_keyboard]
+    assert rows[2:] == [["fbr:5:archived", "fbr:5:text"], ["fbr:5:skip"]]
+
+
+def test_an_archived_vacancy_is_not_a_verdict_on_the_lead():
+    """v9.61 (№92): «🗄 в архиве» сворачивает карточку, но в калибровку оценщика не попадает."""
+    from hh_scout.llm.evaluator import feedback_block
+    from hh_scout.pipeline.ranker import format_collapsed
+
+    conn = _db()
+    repo.add_feedback(conn, 1, -1)
+    repo.update_feedback_reason(conn, 1, "archived")
+    assert feedback_block(conn) == "(пока нет)"
+    repo.add_feedback(conn, 1, -1)
+    repo.update_feedback_reason(conn, 1, "stack")
+    block = feedback_block(conn)
+    assert "не мой стек" in block and "архив" not in block and block.count("👎") == 1
+    assert "вакансия в архиве" in format_collapsed("disliked", repo.vacancy_by_id(conn, 1), reason="archived")
 
 
 def test_letter_cmd_refuses_for_a_company_the_owner_already_answered(tmp_path):

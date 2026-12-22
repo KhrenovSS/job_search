@@ -58,6 +58,8 @@ def feedback_block(conn: sqlite3.Connection, mature_days: int = 5, limit: int = 
 
     A reason is a code from the keyboard or the owner's own words (v9.11); the outcome comes from the same
     vocabulary and maturity rule as /stats, so a letter sent this morning is not shown as "silence".
+    «🗄 в архиве» (v9.61, decision #92) stays out: a vacancy closed before the owner got to it says nothing about
+    whether the lead was a good one, and as a bare 👎 it would teach the evaluator the opposite.
     """
     rows = conn.execute(
         """SELECT f.value, f.reason, v.title, v.employer, e.verdict, v.applied, v.has_chat,
@@ -68,6 +70,7 @@ def feedback_block(conn: sqlite3.Connection, mature_days: int = 5, limit: int = 
                   NULL AS letter_at
            FROM feedback f
            JOIN vacancies v ON v.id = f.vacancy_id LEFT JOIN evaluations e ON e.vacancy_id = v.id
+           WHERE f.reason IS NOT 'archived'
            ORDER BY f.id DESC LIMIT ?""", (limit,)).fetchall()
     if not rows:
         return "(пока нет)"
