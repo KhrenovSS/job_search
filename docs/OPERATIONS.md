@@ -3,7 +3,7 @@
 ## Процессы на хосте
 | Что | Как запущено | Логи |
 |---|---|---|
-| Firefox ESR владельца с `--marionette` | вручную/из меню (`scripts/setup_firefox.sh` правит копию `.desktop`) | — |
+| Firefox ESR владельца с `--marionette` | сам при входе в рабочий стол (`~/.config/autostart/firefox-hh-scout.desktop`) или из меню; оба ярлыка создаёт `scripts/setup_firefox.sh`; вход без пароля — `scripts/setup_autologin.sh` (v9.64) | — |
 | Мост Claude `hh-scout-bridge` | systemd, `:8766`, слушает 0.0.0.0 (защита — токен) | `journalctl -u hh-scout-bridge` |
 | Бот + планировщик `hh-scout` | systemd (`scripts/install_service.sh` рендерит `hh-scout.service.template`, sudo) | `journalctl -u hh-scout -f` |
 | Управление сервисом | `bash scripts/svc.sh status\|logs [N]\|incidents [дата]\|start\|stop\|restart\|reinstall\|bridge-restart` — без пароля после `grant_agent_control.sh` (ниже) | — |
@@ -37,7 +37,7 @@
 | `bash scripts/day_report.sh [ЧЧ:ММ \| YYYY-MM-DD]` | разбор суток одной командой (до 29.09 — `go_hh.sh` в корне), блоки в порядке вывода: «Сейчас» (последний коммит, порог из `.env`, незакоммиченные файлы, состояние сервиса — в т.ч. «отправка лидов идёт», следующий подход или «идёт #N с ЧЧ:ММ», страницы к лимиту), «Сутки одной строкой», «Прогоны за сутки», «Страницы по подходам: поиск / описания / в пул после оценки / чужая среда» (по журналу; v9.19–v9.20), «Отправки за сутки», «Что ушло за сутки: по каналам», «Ушло БЕЗ письма» (должно быть пусто), «Последние 25 лидов», «Письма от первого лица» (v9.27: сколько черновиков правило №69 вернуло модели, отклонено после двух попыток и правок редактора отброшено; есть ли «мы/работаем» в письмах за сутки — должно быть 0 — и сколько старых писем с ним в базе), «Очередь, каналы компаний и что ждёт открытия» (в т.ч. строки пула со страницей, эксплуатанты на оценке, списано неоткрытыми за сутки), «Источники без браузера» («Работа России» и закупки по статусам, время последних синхронизаций из kv `trudvsem_last`/`zakupki_last`, последние победители), «Журнал подхода» (стадии, письма, отправка; построчные «правим и переписываем» и «Редактор поправил» не берутся), «Предупреждения и ошибки» (по тексту уровня WARNING/ERROR: логи идут в stdout, и `journalctl -p warning` их не видит; сетевые повторы Telegram — одним счётчиком), «Доступ к сайтам с хоста» (curl: trudvsem, InSAT, profi, zakupki, hh, owen — коды 200/460/000/429). Только чтение — можно и во время сбора | — | — |
 | `scripts/audit_title_filter.py [--sample N] [--seed N] [--db ПУТЬ]` | замер фильтра `no_engineering_title` (решение №45): случайная выборка отсеянных по названию карточек уходит в триаж ИИ через мост — сколько из них модель открыла бы; ничего в БД не пишет | — | да |
 | `hh_scout.main` | сам сервис (бот + планировщик) — это `ExecStart` юнита `hh-scout`; руками запускать только при остановленном юните, иначе два поллинга Telegram | да (в подходах) | да |
-| `bash scripts/setup_firefox.sh` · `bash scripts/install_geckodriver.sh [версия]` · `bash scripts/install_service.sh` (sudo) · `bash scripts/grant_agent_control.sh` (sudo, один раз) · `bash scripts/tg_alert.sh [текст]` · `bash scripts/svc.sh …` | установка и обслуживание: копия `.desktop` Firefox с `--marionette`; geckodriver в `~/.local/bin`; venv + `.env` из шаблона + юниты `hh-scout` и `hh-scout-alert` (не рестартует работающий сервис); sudoers-правило (раздел ниже); одно сообщение владельцу через curl (без аргумента — текст о падении сервиса, его же зовёт `OnFailure`); управление сервисом (раздел «Управление сервисом без пароля») | — | — |
+| `bash scripts/setup_firefox.sh` · `sudo bash scripts/setup_autologin.sh [--remove]` · `bash scripts/install_geckodriver.sh [версия]` · `bash scripts/install_service.sh` (sudo) · `bash scripts/grant_agent_control.sh` (sudo, один раз) · `bash scripts/tg_alert.sh [текст]` · `bash scripts/svc.sh …` | установка и обслуживание: копия `.desktop` Firefox с `--marionette` и автозапуск при входе; вход в рабочий стол без пароля (LightDM); geckodriver в `~/.local/bin`; venv + `.env` из шаблона + юниты `hh-scout` и `hh-scout-alert` (не рестартует работающий сервис); sudoers-правило (раздел ниже); одно сообщение владельцу через curl (без аргумента — текст о падении сервиса, его же зовёт `OnFailure`); управление сервисом (раздел «Управление сервисом без пароля») | — | — |
 
 Команды бота для работы с лентой: `/inbox` (открытые лиды), `/done <hh_id>`, `/cleanup [дней]` — см. ARCHITECTURE «Жизненный цикл лида».
 Правильный порядок вручную = порядок в `pipeline.run`. Каждый CLI открывает своё соединение с БД и создаёт свою запись
@@ -90,6 +90,12 @@ kv `daily_cap:<дата>`) — **за календарный день (Europe/Mo
 между первым (до 03:30 с льготой) и вторым (04:00) окном.
 Стоимость ИИ (мост, opus): триаж ~$0.08 за пачку 30, оценка ~$0.10 за пачку 5, письмо ~$0.06. Дооценка перед
 дайджестом — те же вызовы, что сделал бы сбор, лишних расходов не даёт.
+
+### После отключения питания (v9.64, решение №94)
+Сервис и мост поднимает systemd; Firefox живёт в рабочем столе, поэтому нужны автовход (`setup_autologin.sh`) и автозапуск
+(`setup_firefox.sh`). Проверка: `loginctl list-sessions` — сессия владельца на `seat0`, `ss -ltn | grep 2828` — порт слушает.
+Вернуть пароль при загрузке: `sudo bash scripts/setup_autologin.sh --remove`. Первый старт `hh-scout` до появления сети
+падает с `TelegramNetworkError` — systemd перезапускает его сам. Прерванный подход помечается `failed` «прерван внешне».
 
 ## Тревоги в Telegram (что значит и что делать)
 **Штатная работа — молча** (с 10.09): старт и конец планового подхода, пропуск подхода на паузе или из-за закрывшегося окна,
@@ -227,7 +233,7 @@ PRAGMA wal_checkpoint(TRUNCATE);
    из PDF-экспорта резюме hh.ru (`pdftotext -layout <файл>.pdf -`, см. `prompts/resume.example.md`). Оба в .gitignore;
    при их отсутствии код выдаёт ошибку `PrivatePromptMissing` с подсказкой.
 1. `virtualenv .venv && .venv/bin/pip install -r requirements-dev.txt -e .` (python3-venv на хосте нет).
-2. `bash scripts/setup_firefox.sh` → перезапустить Firefox → `.venv/bin/python scripts/check_browser.py`.
+2. `bash scripts/setup_firefox.sh` (и `sudo bash scripts/setup_autologin.sh` — вход без пароля) → перезапустить Firefox → `.venv/bin/python scripts/check_browser.py`.
 3. `bash bridge/install.sh` (sudo) → токен → `.env` `BRIDGE_TOKEN`.
 4. BotFather → `TG_BOT_TOKEN` в `.env` → `.venv/bin/python scripts/tg_whoami.py` (написать боту `/start`).
 5. `bash scripts/install_service.sh` (sudo) → `journalctl -u hh-scout -f`.

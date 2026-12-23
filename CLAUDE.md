@@ -97,7 +97,7 @@ prompts/  company_research.md   что открыть про компанию и
           profi_order_evaluation.md · profi_bid.md  то же для заказов profi.ru (оценка заказа, короткое предложение клиенту)
 bridge/   hh_scout_bridge.py  мост Claude: FastAPI → `claude -p` под подпиской; cmdline.py (сборка команды CLI:
           без инструментов по умолчанию, веб — только при `allow_web`); hh-scout-bridge.service.template, install.sh, requirements.txt, .env.bridge(.example)
-scripts/  install_service.sh (sudo) · install_geckodriver.sh · setup_firefox.sh · check_browser.py · tg_whoami.py
+scripts/  install_service.sh (sudo) · install_geckodriver.sh · setup_firefox.sh (ярлык и автозапуск) · setup_autologin.sh (sudo: вход без пароля, №94) · check_browser.py · tg_whoami.py
           · tg_alert.sh (Telegram через curl для systemd OnFailure)
           · sync_negotiations.py (разовый добор списка откликов, считается в лимите) · audit_title_filter.py
           · recheck_open_leads.py (разово: перечитать страницы открытых карточек hh и свернуть архивные, считается в лимите; v9.63)
