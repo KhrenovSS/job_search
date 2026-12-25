@@ -5,6 +5,7 @@ headless `claude -p` call under the owner's subscription. hh-scout calls it at h
 
 Endpoints:
     GET  /health    -> {"ok": true, "model": "<default model>"}
+    GET  /login     -> {"login_expires_at": "<ISO 8601>" | null}  (when the CLI login ends; no model call)
     POST /complete  -> {"text": str, "usage": {...}, "cost_usd": float | null}
 
 Auth: header `X-Bridge-Token` must equal HH_BRIDGE_TOKEN from the environment.
@@ -26,7 +27,7 @@ import os
 import tempfile
 from typing import Any
 
-from cmdline import build_cmd
+from cmdline import build_cmd, login_expiry
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
@@ -40,6 +41,8 @@ BRIDGE_TIMEOUT = float(os.environ.get("BRIDGE_TIMEOUT", "150"))
 BRIDGE_WEB_TIMEOUT = float(os.environ.get("BRIDGE_WEB_TIMEOUT", "900"))
 BRIDGE_WORKDIR = os.environ.get("BRIDGE_WORKDIR") or tempfile.gettempdir()
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
+
+LOGIN_STATUS_TIMEOUT = 15.0  # `claude auth status` reads local files: 0.1 s measured
 
 MAX_PROMPT_CHARS = 200_000
 MAX_MESSAGES = 20
@@ -161,6 +164,32 @@ def _envelope_to_response(envelope: dict[str, Any]) -> CompleteResponse:
 @app.get("/health")
 async def health() -> dict[str, Any]:
     return {"ok": True, "model": BRIDGE_MODEL}
+
+
+@app.get("/login")
+async def login(x_bridge_token: str | None = Header(default=None)) -> dict[str, str | None]:
+    """When the CLI login ends (v9.66, decision #96). The date alone: the account's e-mail and organisation that
+    `claude auth status` also prints stay here."""
+    _check_token(x_bridge_token)
+    proc = await asyncio.create_subprocess_exec(
+        CLAUDE_BIN, "auth", "status",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        cwd=BRIDGE_WORKDIR,
+        env=_cli_env(),
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=LOGIN_STATUS_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise HTTPException(status_code=504, detail="claude auth status timeout")
+    try:
+        return {"login_expires_at": login_expiry(out.decode("utf-8", "replace"))}
+    except ValueError:
+        log.error("claude auth status: exit %s, unreadable output", proc.returncode)
+        raise HTTPException(status_code=502, detail="claude auth status returned unexpected output")
 
 
 @app.post("/complete", response_model=CompleteResponse)

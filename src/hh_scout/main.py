@@ -11,6 +11,7 @@ from hh_scout.bot.digest import send_digest, send_instant_leads
 from hh_scout.bot.lead_actions import collapse_auto_responded
 from hh_scout.config import load_settings
 from hh_scout.db import kv_get, kv_set, open_db, utcnow
+from hh_scout.llm.bridge_client import BridgeClient
 from hh_scout.logging_setup import setup_logging
 from hh_scout.pipeline.digest_builder import mark_previewed_as_sent
 from hh_scout.scheduler import Scheduler
@@ -38,7 +39,8 @@ async def run() -> int:
             return 0
         async with send_lock:
             return await send_digest(bot, conn, settings, settings.tg_owner_chat_id,
-                                     evaluate=not scheduler.crawl_lock.locked())
+                                     evaluate=not scheduler.crawl_lock.locked(),
+                                     login_expires=BridgeClient(settings).login_expires_at)
 
     async def after_crawl() -> None:
         if settings.tg_owner_chat_id is None:

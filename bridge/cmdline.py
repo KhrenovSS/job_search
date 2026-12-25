@@ -4,6 +4,8 @@ without FastAPI: the bridge has its own venv, the tests do not.
 
 from __future__ import annotations
 
+import json
+
 
 def build_cmd(claude_bin: str, system_text: str, model: str, *, allow_web: bool = False,
               max_turns: int = 1) -> list[str]:
@@ -23,3 +25,13 @@ def build_cmd(claude_bin: str, system_text: str, model: str, *, allow_web: bool 
     if system_text:
         cmd += ["--system-prompt", system_text]
     return cmd
+
+
+def login_expiry(status_out: str) -> str | None:
+    """`loginExpiresAt` out of `claude auth status` (ISO 8601, UTC), or None when the CLI names no date: logged
+    out, or running on a long-lived token. Raises ValueError when the output is not the JSON object we expect."""
+    data = json.loads(status_out)
+    if not isinstance(data, dict):
+        raise ValueError("claude auth status: not a JSON object")
+    value = data.get("loginExpiresAt")
+    return str(value) if value else None

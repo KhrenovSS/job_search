@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from aiogram import Bot
@@ -30,7 +31,7 @@ from hh_scout.pipeline import outcomes, repo
 from hh_scout.pipeline.digest_builder import (close_digest, daily_quota_left, hold_stale, open_digest, plan_digest, skip_defense,
                                               skip_unreachable,
                                               promote_floor, record_sent_lead)
-from hh_scout.pipeline.ranker import away_note, digest_header, format_card, format_letter, format_queue_tail
+from hh_scout.pipeline.ranker import away_note, digest_header, format_card, format_letter, format_queue_tail, login_notice
 from hh_scout.pipeline.rows import letter_key, needs_email, row_site
 
 log = logging.getLogger(__name__)
@@ -150,10 +151,22 @@ def _close(conn: sqlite3.Connection, settings: Settings, digest_id: int, checked
         return repo.digest_item_count_safe(conn, digest_id)
 
 
+async def _login_notice(login_expires: Callable[[], datetime | None]) -> str:
+    """The reminder line, or "" — a bridge that cannot tell the date must not cost the owner the digest."""
+    try:
+        return login_notice(await asyncio.to_thread(login_expires))
+    except Exception as e:  # noqa: BLE001
+        log.warning("Не удалось узнать срок входа Claude: %s", e)
+        return ""
+
+
 async def send_digest(bot: Bot, conn: sqlite3.Connection, settings: Settings, chat_id: int, note: str | None = None,
-                      *, evaluate: bool = True) -> int:
+                      *, evaluate: bool = True, login_expires: Callable[[], datetime | None] | None = None) -> int:
     """The noon digest. `evaluate=False` skips the pre-digest scoring pass — while a sitting is running it would
-    race the sitting's own evaluation and letter pass; the sitting sends its leads itself when it ends."""
+    race the sitting's own evaluation and letter pass; the sitting sends its leads itself when it ends.
+
+    `login_expires` (blocking; the scheduled digest passes it, a manual /digest does not) says when the Claude login
+    ends, for the reminder in the header (v9.66)."""
     # The daily floor first (DB only): the scoring pass below then writes letters for what it took (decision #52).
     floor_added = 0
     try:
@@ -188,6 +201,9 @@ async def send_digest(bot: Bot, conn: sqlite3.Connection, settings: Settings, ch
     header = digest_header(len(ready), plan.checked, open_before=open_before, work=work,
                            invited=invited, invited_days=INVITED_DAYS, sent_today=plan.sent_today,
                            floor_added=floor_added)
+    notice = await _login_notice(login_expires) if login_expires else ""
+    if notice:
+        header += f"\n\n{notice}"
     await send_message(bot, chat_id, header, settings=settings)
     digest_id = open_digest(conn, plan.checked, note)
     try:

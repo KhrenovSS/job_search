@@ -409,5 +409,30 @@ def digest_header(count: int, checked: int, when: datetime | None = None, open_b
     return head + tail
 
 
+LOGIN_NOTICE_DAYS = 3  # how many days ahead the noon digest starts to warn about the Claude login
+
+
+def login_notice(expires: datetime | None, now: datetime | None = None) -> str:
+    """The last line of the noon digest when the Claude login is about to end (v9.66, decision #96), else "".
+
+    Days are calendar days in the owner's zone, not 24-hour spans: "завтра" at noon means tomorrow's date."""
+    if expires is None:
+        return ""
+    now = (now or datetime.now(TZ)).astimezone(TZ)
+    end = expires.astimezone(TZ)
+    days = (end.date() - now.date()).days
+    if days > LOGIN_NOTICE_DAYS:
+        return ""
+    if end <= now:
+        head = f"Вход Claude истёк {'сегодня' if days == 0 else end.strftime('%d.%m')} в {end:%H:%M}."
+    elif days == 0:
+        head = f"Сегодня истекает вход Claude — в {end:%H:%M}."
+    elif days == 1:
+        head = f"Завтра истекает вход Claude — {end:%d.%m} в {end:%H:%M}."
+    else:
+        head = f"Вход Claude истекает через {days} {_plural(days, 'день', 'дня', 'дней')} — {end:%d.%m} в {end:%H:%M}."
+    return f"🔑 {head}\nПродлить: <code>claude auth login</code> на сервере, между подходами."
+
+
 def _esc(s: str) -> str:
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -64,6 +65,16 @@ class BridgeClient:
         r = httpx.get(f"{self._url}/health", timeout=10)
         r.raise_for_status()
         return r.json()
+
+    def login_expires_at(self) -> datetime | None:
+        """When the Claude CLI login behind the bridge ends; None when the CLI names no date (v9.66)."""
+        r = httpx.get(f"{self._url}/login", headers={"X-Bridge-Token": self._token}, timeout=20)
+        r.raise_for_status()
+        value = r.json().get("login_expires_at")
+        if not value:
+            return None
+        when = datetime.fromisoformat(value)
+        return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
     def complete(self, system_text: str, user_text: str, *, model: str | None = None,
                  allow_web: bool = False, max_turns: int = 1, timeout_s: float | None = None) -> str:
