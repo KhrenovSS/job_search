@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import shutil
 import socket
 import sqlite3
@@ -21,6 +22,7 @@ import time
 from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException
@@ -38,6 +40,12 @@ PAGE_LOAD_TIMEOUT_S = 15.0
 MARKUP_WAIT_S = 20.0
 HH_HOST = "https://hh.ru"
 WINDOW_HANDLE_KEY = "bot_window_handle"
+# Firefox's own page for a site it could not reach (`about:neterror?e=<code>&u=…`). These codes are the network's
+# trouble and pass by themselves (25.12: one failed DNS answer cost a sitting its whole details stage); any other
+# code (certificate, malformed address) is not retried.
+NET_ERROR_RE = re.compile(r"about:neterror\?e=(\w+)")
+NET_ERRORS = frozenset({"dnsNotFound", "netTimeout", "connectionFailure", "netInterrupt", "netReset", "netOffline"})
+NET_RETRY_WAITS_S = ((25.0, 40.0), (75.0, 110.0))   # pauses before the second and the third attempt
 
 
 class BrowserUnavailable(RuntimeError):
@@ -71,6 +79,20 @@ class PageIncomplete(RuntimeError):
     def __init__(self, msg: str, *, url: str = "") -> None:
         super().__init__(msg)
         self.url = url
+
+
+class NetworkDown(RuntimeError):
+    """The site could not be reached at all, repeats included (v9.67): the stage stops, its queue waits."""
+
+
+def net_error(text: str) -> str | None:
+    """The passing network error named in a Firefox error-page address or a WebDriver message, else None."""
+    m = NET_ERROR_RE.search(text or "")
+    return m.group(1) if m and m.group(1) in NET_ERRORS else None
+
+
+class _NetworkError(Exception):
+    """One failed attempt to reach a site; `open_raw` retries it."""
 
 
 @dataclass
@@ -326,6 +348,10 @@ class BrowserSession:
                         if (d.current_url != current
                                 and d.execute_script("return performance.timeOrigin;") != origin
                                 and d.execute_script("return document.readyState") != "loading"):
+                            # an error page commits like any other and would read as "no template" — a captcha
+                            code = net_error(str(d.execute_script("return document.documentURI;")))
+                            if code:
+                                raise _NetworkError(code)
                             return
                     except WebDriverException:
                         pass
@@ -336,6 +362,33 @@ class BrowserSession:
             d.get(url)
         except TimeoutException:
             log.debug("get() не вернулся за %.0f с — ждём разметку: %s", PAGE_LOAD_TIMEOUT_S, url)
+        except WebDriverException as e:
+            code = net_error(e.msg or "")
+            if code is None:
+                raise
+            raise _NetworkError(code) from None
+
+    def _load(self, url: str) -> None:
+        """Navigate, trying again after a pause when the network failed (v9.67, decision #97).
+
+        Every attempt counts against the budget *before* the request leaves: a load that fails half-way still
+        happened on hh's side. Raises NetworkDown when the attempts or the budget run out."""
+        attempt = 0
+        while True:
+            attempt += 1
+            self.page_loads += 1
+            try:
+                self._navigate(url)
+                return
+            except _NetworkError as e:
+                code = str(e)
+            if attempt > len(NET_RETRY_WAITS_S) or self.page_loads >= self.page_budget:
+                host = urlsplit(url).netloc
+                raise NetworkDown(f"сеть: {host} не открылся, попыток: {attempt} ({code}); "
+                                  "очередь ждёт следующего подхода")
+            wait = self._rng.uniform(*NET_RETRY_WAITS_S[attempt - 1])
+            log.warning("Сеть: страница не открылась (%s), повтор через %.0f с: %s", code, wait, url)
+            pacing.sleep(wait)
 
     def open_raw(self, url: str, wait_for: Sequence[str] = ()) -> str:
         """Load any page in our own window like a person would and return its rendered HTML.
@@ -343,14 +396,12 @@ class BrowserSession:
         Counts against the page budget, waits until the page actually carries what the caller needs,
         lets the SPA settle, scrolls a bit, then waits a human-like "reading" pause.
         `wait_for` is a set of substrings; the first one to appear ends the wait.
-        Raises PageBudgetExceeded; site-specific checks are up to the caller (see `open()` for hh.ru).
+        Raises PageBudgetExceeded / NetworkDown; site-specific checks are up to the caller (see `open()` for hh.ru).
         """
         if self.page_loads >= self.page_budget:
             raise PageBudgetExceeded(f"лимит {self.page_budget} загрузок страниц за прогон исчерпан")
         self.open_own_window()
-        # Counted before the request leaves: a load that fails half-way still happened on hh's side.
-        self.page_loads += 1
-        self._navigate(url)
+        self._load(url)
         return self._settle_and_read(url, wait_for)
 
     def _settle_and_read(self, url: str, wait_for: Sequence[str]) -> str:
@@ -392,6 +443,12 @@ class BrowserSession:
             d.refresh()
         except TimeoutException:
             log.debug("refresh() не вернулся за %.0f с — ждём разметку: %s", PAGE_LOAD_TIMEOUT_S, url)
+        except WebDriverException as e:
+            code = net_error(e.msg or "")
+            if code is None:
+                raise
+            raise NetworkDown(f"сеть: hh.ru не открылся при перезагрузке страницы ({code}); "
+                              "очередь ждёт следующего подхода") from None
         return self._settle_and_read(url, (HH_STATE_MARKER,))
 
     def open(self, url: str) -> dict[str, Any]:
@@ -400,7 +457,7 @@ class BrowserSession:
         A page whose state template is there but cut short is read again once the document is complete, then
         reloaded once (v9.39: a search page read mid-transfer stopped a whole sitting as a «captcha»); still broken
         → PageIncomplete. No template at all → HHBlocked (captcha / login wall).
-        Raises PageBudgetExceeded / HHBlocked / PageIncomplete; the caller decides how to stop softly.
+        Raises PageBudgetExceeded / NetworkDown / HHBlocked / PageIncomplete; the caller decides how to stop softly.
         """
         source = self.open_raw(url, wait_for=(HH_STATE_MARKER,))
         state = extract_initial_state(source)

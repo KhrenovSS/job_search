@@ -29,7 +29,7 @@ from typing import Callable
 from hh_scout.browser import pacing
 from hh_scout.browser.bursts import run_in_bursts
 from hh_scout.browser.hh_pages import PageFormatError, looks_like_vacancy_page, parse_vacancy, redirect_host, vacancy_url
-from hh_scout.browser.session import BrowserSession, BrowserUnavailable, HHBlocked, PageIncomplete, WindowRegistry
+from hh_scout.browser.session import BrowserSession, BrowserUnavailable, HHBlocked, NetworkDown, PageIncomplete, WindowRegistry
 from hh_scout.config import Settings
 from hh_scout.hh.areas import blocked_region
 from hh_scout.pipeline import dedup, home_region, repo
@@ -212,6 +212,10 @@ class DetailsFetcher:
         except BrowserUnavailable as e:
             self.stats.stopped_reason = f"браузер недоступен: {e}"
             log.error("Загрузка описаний прервана: %s", e)
+            raise
+        except NetworkDown as e:   # v9.67: the row that failed is still `to_fetch`, like the rest of the queue
+            self.stats.stopped_reason = str(e)
+            log.warning("Загрузка описаний остановлена: %s", e)
             raise
         except HHBlocked as e:
             self.stats.stopped_reason = f"hh.ru не отдал страницу: {e}"

@@ -458,3 +458,26 @@ def test_a_blocked_details_stage_keeps_the_pages_it_prefiltered(monkeypatch, tmp
     from hh_scout.db import open_db
     last = repo.last_run(open_db(tmp_path / "t.db"))
     assert last["status"] == "failed" and last["prefiltered"] == 13 and last["page_loads"] == 14
+
+
+def test_a_network_outage_is_reported_in_one_line_and_the_next_stage_still_tries(monkeypatch, tmp_path):
+    """v9.67 (#97): run #338 put a Marionette stack trace into the report."""
+    from hh_scout.browser.session import NetworkDown
+
+    calls = []
+
+    class Down:
+        def __init__(self, *a, **kw):
+            self.stats = _Stats(page_loads=4, new_vacancies=7, outcomes={"prefiltered": 1})
+
+        def run(self, run_id):
+            calls.append(run_id)
+            raise NetworkDown("сеть: hh.ru не открылся, попыток: 3 (dnsNotFound); очередь ждёт следующего подхода")
+
+    _noop_bridge_steps(monkeypatch)
+    monkeypatch.setattr(run_mod, "Collector", Down)
+    monkeypatch.setattr(run_mod, "DetailsFetcher", Down)
+    s = Settings(_env_file=None, prompts_dir=tmp_path, daily_page_loads_min=50, daily_page_loads_max=50)
+    report = run_mod.run_crawl(s, tmp_path / "t.db", "schedule", budget=20)
+    assert len(calls) == 2 and report.page_loads == 8 and report.new_vacancies == 7 and report.details == 1
+    assert not report.ok and not report.blocked and report.as_text().count("сеть: hh.ru") == 1

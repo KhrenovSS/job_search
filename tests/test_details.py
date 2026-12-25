@@ -331,3 +331,18 @@ def test_the_stale_page_rule_can_be_switched_off():
     assert repo.mark_stale_details(conn, 3, 40) == 1 and repo.lead_queue(conn, 40) == []
     assert repo.mark_stale_details(conn, 0, 40) == 0
     assert [r["hh_id"] for r in repo.lead_queue(conn, 40)] == ["1"]
+
+
+def test_a_network_outage_stops_the_stage_and_keeps_the_queue(monkeypatch, vacancy_state):
+    """v9.67 (#97): what was read stays read, the row that failed and the rest wait for the next sitting."""
+    from hh_scout.browser import pacing
+    from hh_scout.browser.session import NetworkDown
+    monkeypatch.setattr(pacing, "sleep", lambda s: None)
+    conn = _db_with([("1", 1), ("2", 1), ("3", 1)])
+    states = _three_states(vacancy_state)
+    states["2"] = NetworkDown("сеть: hh.ru не открылся")
+    f = DetailsFetcher(Settings(_env_file=None), conn, session_factory=lambda b: FakeSession(b, states, []), rng=random.Random(0), page_budget=10)
+    with pytest.raises(NetworkDown):
+        f.run()
+    assert repo.count_by_status(conn) == {"prefiltered": 1, "to_fetch": 2}
+    assert f.stats.page_loads == 2 and f.stats.outcomes["prefiltered"] == 1

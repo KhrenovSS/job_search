@@ -2,9 +2,10 @@
 import random
 
 import pytest
+from selenium.common.exceptions import WebDriverException
 
 from hh_scout.browser import pacing
-from hh_scout.browser.session import BrowserSession, HHBlocked, PageBudgetExceeded, PageIncomplete
+from hh_scout.browser.session import BrowserSession, HHBlocked, NetworkDown, PageBudgetExceeded, PageIncomplete, net_error
 from hh_scout.config import Settings
 
 URL = "https://hh.ru/search/vacancy?text=PLC&page=1"
@@ -102,3 +103,79 @@ def test_open_respects_the_budget_before_the_first_load(monkeypatch):
     s = _session(monkeypatch, [FULL], budget=0)
     with pytest.raises(PageBudgetExceeded):
         s.open(URL)
+
+
+# --- v9.67: a passing network failure (decision #97) ------------------------------------------------
+
+DNS = "Reached error page: about:neterror?e=dnsNotFound&u=https%3A//hh.ru/vacancy/1&c=UTF-8"
+VACANCY = "https://hh.ru/vacancy/1"
+
+
+def _flaky(monkeypatch, failures, message=DNS, budget=5):
+    """A session on a blank window whose first `failures` calls of get() end on an error page."""
+    s = _session(monkeypatch, [FULL], budget=budget)
+    s.driver.current_url = "about:blank"
+    waits, gets = [], []
+    monkeypatch.setattr(pacing, "sleep", waits.append)
+
+    def get(url):
+        gets.append(url)
+        if len(gets) <= failures:
+            raise WebDriverException(message)
+        s.driver.current_url = url
+
+    s.driver.get = get
+    return s, gets, waits
+
+
+def test_a_short_dns_failure_is_waited_out(monkeypatch):
+    """Sitting #338 (25.12): one failed DNS answer ended the details stage with 57 pages unspent."""
+    s, gets, waits = _flaky(monkeypatch, failures=1)
+    assert s.open(VACANCY)["x"] == "ok"
+    assert gets == [VACANCY] * 2 and s.page_loads == 2
+    assert 25 <= waits[0] <= 40
+
+
+def test_a_long_outage_ends_in_a_plain_message(monkeypatch):
+    s, gets, waits = _flaky(monkeypatch, failures=9)
+    with pytest.raises(NetworkDown) as e:
+        s.open(VACANCY)
+    assert len(gets) == s.page_loads == 3 and len(waits) == 2 and 75 <= waits[1] <= 110
+    assert str(e.value) == "сеть: hh.ru не открылся, попыток: 3 (dnsNotFound); очередь ждёт следующего подхода"
+
+
+def test_repeats_never_go_over_the_budget(monkeypatch):
+    s, gets, waits = _flaky(monkeypatch, failures=9, budget=2)
+    with pytest.raises(NetworkDown):
+        s.open(VACANCY)
+    assert len(gets) == s.page_loads == 2 and len(waits) == 1
+
+
+def test_other_browser_errors_are_not_repeated(monkeypatch):
+    for message in ("Failed to decode response from marionette", "Reached error page: about:neterror?e=malformedURI&u=x"):
+        s, gets, _ = _flaky(monkeypatch, failures=9, message=message)
+        with pytest.raises(WebDriverException):
+            s.open(VACANCY)
+        assert len(gets) == 1
+    assert net_error("about:neterror?e=netTimeout&u=x") == "netTimeout" and net_error("https://hh.ru/") is None
+
+
+def test_an_error_page_after_a_move_inside_the_site_is_not_a_captcha(monkeypatch):
+    s, gets, _ = _flaky(monkeypatch, failures=0)
+    d = s.driver
+    d.current_url = URL
+    plain, origin = d.execute_script, [1]
+
+    def execute_script(script, *args):
+        if "location.assign" in script:
+            d.current_url, origin[0] = args[0], 2
+        elif "timeOrigin" in script:
+            return origin[0]
+        elif "documentURI" in script:
+            return "about:neterror?e=netReset&u=x"
+        else:
+            return "complete" if "readyState" in script and "indexOf" not in script else plain(script, *args)
+
+    d.execute_script = execute_script
+    assert s.open(VACANCY)["x"] == "ok"
+    assert gets == [VACANCY] and s.page_loads == 2      # the move failed, the repeat went by address

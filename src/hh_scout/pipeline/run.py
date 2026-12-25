@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from hh_scout.browser import pacing
-from hh_scout.browser.session import BrowserUnavailable, HHBlocked
+from hh_scout.browser.session import BrowserUnavailable, HHBlocked, NetworkDown
 from hh_scout.config import TZ, Settings
 from hh_scout.db import open_db
 from hh_scout.llm.bridge_client import BridgeError
@@ -153,6 +153,12 @@ def run_crawl(settings: Settings, db_path: Path | str, trigger: str = "manual", 
         report.browser_error = str(e)
         report.blocked = True
 
+    def network_down(e: NetworkDown) -> None:
+        """Not a `browser_error`: the pause before the next stage is long enough for the network to come back."""
+        log.warning("Стадия остановлена: %s", e)
+        if str(e) not in report.errors:
+            report.errors.append(str(e))
+
     def loaded(stage, result) -> int:
         """Pages a stage loaded: from its result, or from its own tally when it raised half-way."""
         stats = result if result is not None else getattr(stage, "stats", None)
@@ -233,6 +239,9 @@ def run_crawl(settings: Settings, db_path: Path | str, trigger: str = "manual", 
             blocked(e)
             cs = getattr(c, "stats", None)
             report.new_vacancies = int(getattr(cs, "new_vacancies", 0) or 0)
+        except NetworkDown as e:
+            network_down(e)
+            report.new_vacancies = int(getattr(getattr(c, "stats", None), "new_vacancies", 0) or 0)
         except Exception as e:  # noqa: BLE001
             log.exception("Сбор упал")
             report.errors.append(f"сбор: {e}")
@@ -292,6 +301,8 @@ def run_crawl(settings: Settings, db_path: Path | str, trigger: str = "manual", 
             report.browser_error = str(e)
         except HHBlocked as e:
             blocked(e)
+        except NetworkDown as e:
+            network_down(e)
         except Exception as e:  # noqa: BLE001
             log.exception("Описания упали")
             report.errors.append(f"описания: {e}")

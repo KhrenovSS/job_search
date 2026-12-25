@@ -24,7 +24,7 @@ from typing import Callable
 from hh_scout.browser import pacing
 from hh_scout.browser.bursts import run_in_bursts
 from hh_scout.browser.hh_pages import SearchPage, VacancyCard, build_search_url, parse_search
-from hh_scout.browser.session import BrowserSession, BrowserUnavailable, HHBlocked, PageIncomplete, WindowRegistry
+from hh_scout.browser.session import BrowserSession, BrowserUnavailable, HHBlocked, NetworkDown, PageIncomplete, WindowRegistry
 from hh_scout.config import COMPANY_QUERIES, LIVENESS_QUERY, SEARCH_QUERIES, TZ, Settings
 from hh_scout.db import kv_get, kv_set, transaction
 from hh_scout.hh.areas import RUSSIA_ID, resolve_region_ids
@@ -212,6 +212,10 @@ class Collector:
         except BrowserUnavailable as e:
             self.stats.stopped_reason = f"браузер недоступен: {e}"
             log.error("Сбор прерван: %s", e)
+            raise
+        except NetworkDown as e:   # v9.67: the unfinished queries wait for the next sitting
+            self.stats.stopped_reason = str(e)
+            log.warning("Сбор остановлен: %s", e)
             raise
         except HHBlocked as e:
             # Not swallowed (v9.11): the orchestrator must know, or it opens a fresh session for vacancy
