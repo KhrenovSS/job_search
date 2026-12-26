@@ -379,6 +379,8 @@ def save_details(conn: sqlite3.Connection, detail: VacancyDetail) -> str:
         status, reason = "skipped", "applied"
     elif detail.archived:
         status, reason = "skipped", "archived"
+    elif detail.closed_for_applicants:   # still published, but hh.ru takes no responses (decision #98)
+        status, reason = "skipped", "closed_for_applicants"
     else:
         status, reason = "prefiltered", None
     sal = normalize(detail.compensation)
@@ -632,7 +634,8 @@ def confirm_details(conn: sqlite3.Connection, detail: VacancyDetail) -> str:
     """A re-read page: a vacancy that is gone (or already answered) leaves as on a first read, an open one is
     released as it was — status, evaluation and letter untouched. Returns 'open' or the skip reason."""
     now = utcnow()
-    reason = "applied" if detail.applied else "archived" if detail.archived else None
+    reason = ("applied" if detail.applied else "archived" if detail.archived
+              else "closed_for_applicants" if detail.closed_for_applicants else None)
     if reason:
         conn.execute("UPDATE vacancies SET status = 'skipped', skip_reason = ?, applied = MAX(applied, ?), recheck = 0, "
                      "details_at = ?, updated_at = ? WHERE hh_id = ?", (reason, int(detail.applied), now, now, detail.hh_id))

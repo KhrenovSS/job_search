@@ -26,9 +26,9 @@ def _db():
     return conn
 
 
-def _state(ids_dates, has_next, page=0):
+def _state(ids_dates, has_next, page=0, date_to=None):
     return {"userType": "applicant", "vacancySearchResult": {
-        "criteria": {"page": page}, "totalResults": 999,
+        "criteria": {"page": page, "date_to": date_to}, "totalResults": 999,
         "paging": {"next": {"page": page + 1, "disabled": False}} if has_next else None,
         "vacancies": [{"vacancyId": i, "name": f"Инженер {i}", "company": {"name": "ООО", "id": 5}, "area": {"name": "Москва"},
                        "workFormats": [{"workFormatsElement": ["ON_SITE"]}], "employmentForm": "FULL",
@@ -222,3 +222,86 @@ def test_no_catchup_without_the_setting_or_without_a_break(monkeypatch):
     assert kv_get(conn, mod.KV_GAP_FROM) is None
     _collector(monkeypatch, conn, _gap_site(), [], catchup_max_days=21).run()     # last sighting is minutes old now
     assert kv_get(conn, mod.KV_GAP_FROM) is None
+
+
+# --- date windows (decision #98) ------------------------------------------------------------
+
+def _deep_site(loads_dates, honours_window=True):
+    """One vacancy a day; 2 per page. A window answers with what was published up to its `date_to`."""
+    from urllib.parse import parse_qs, urlsplit
+
+    def pages(url, page):
+        q = parse_qs(urlsplit(url).query)
+        to = q.get("date_to", [None])[0]
+        loads_dates.append((to, page))
+        ages = [a + 0.1 for a in range(0, 20)]
+        if to and honours_window:
+            assert "date_from" in q and "search_period" not in q
+            end = datetime.strptime(to, "%d.%m.%Y %H:%M:%S").replace(tzinfo=mod.TZ)
+            ages = [a for a in ages if datetime.now(timezone.utc) - timedelta(days=a) <= end + timedelta(seconds=2)]
+        cut = ages[page * 2:page * 2 + 2]
+        return _state([(1000 + int(a), _iso(a)) for a in cut], has_next=len(ages) > page * 2 + 2, page=page,
+                      date_to=to if honours_window else None)
+    return pages
+
+
+def _broken_for(days, conn):
+    repo.insert_card(conn, _card(1), "search:0", "regional")
+    conn.execute("UPDATE vacancies SET first_seen_at = ?, last_seen_at = ?", (_iso(days), _iso(days)))
+
+
+def test_catchup_goes_on_in_date_windows_past_the_page_cap(monkeypatch):
+    conn, seen = _db(), []
+    _broken_for(15, conn)
+    monkeypatch.setattr(mod, "DEEP_MAX_PAGES", 3)
+    monkeypatch.setattr(mod, "WINDOW_OVERLAP_CARDS", 1)
+    _collector(monkeypatch, conn, _deep_site(seen), [], catchup_max_days=21).run()
+    got = {int(r["hh_id"]) - 1000 for r in conn.execute("SELECT hh_id FROM vacancies WHERE hh_id != '1'")}
+    assert got >= set(range(0, 15))                              # nothing between now and the break is missed
+    assert len({to for to, _ in seen if to}) >= 2                # it took more than one window
+    assert json.loads(kv_get(conn, mod.KV_GAP_PROGRESS)) == {"regional/search:0": -1}
+
+
+def test_a_window_is_resumed_in_the_next_sitting(monkeypatch):
+    conn, seen = _db(), []
+    kv_set(conn, mod.KV_GAP_FROM, _iso(15))
+    kv_set(conn, mod.KV_GAP_PROGRESS, json.dumps({"regional/search:0": {"to": _iso(9), "page": 1}}))
+    _collector(monkeypatch, conn, _deep_site(seen), [], catchup_max_days=21).run()
+    assert [p for to, p in seen if to] == [1, 2, 3]
+    assert json.loads(kv_get(conn, mod.KV_GAP_PROGRESS)) == {"regional/search:0": -1}
+
+
+def test_an_ignored_window_keeps_the_place_and_costs_one_page(monkeypatch):
+    conn, seen = _db(), []
+    at = {"to": _iso(9), "page": 0}
+    kv_set(conn, mod.KV_GAP_FROM, _iso(15))
+    kv_set(conn, mod.KV_GAP_PROGRESS, json.dumps({"regional/search:0": at}))
+    _collector(monkeypatch, conn, _deep_site(seen, honours_window=False), [], catchup_max_days=21).run()
+    assert len([1 for to, _ in seen if to]) == 1
+    assert json.loads(kv_get(conn, mod.KV_GAP_PROGRESS)) == {"regional/search:0": at}
+
+
+def test_a_promoted_old_card_on_top_does_not_end_the_catchup():
+    task = mod.SearchTask("regional", 0, "Q", mode=mod.MODE_CATCHUP, stop_before=_iso(15), next_page=2, max_pages=30)
+    page = mod.SearchPage(total=99, page=1, has_next=True, user_type="applicant", criteria={},
+                          cards=[_card(1, _iso(40))] + [_card(i, _iso(5)) for i in range(2, 30)])
+    mod.Collector._advance_catchup(task, page)
+    assert not task.done
+
+
+# --- open for responses (decision #98) --------------------------------------------------------
+
+def test_a_vacancy_closed_for_responses_is_not_a_lead():
+    from dataclasses import replace
+    from pathlib import Path
+
+    from hh_scout.browser.hh_pages import parse_vacancy
+
+    state = json.loads((Path(__file__).parent / "fixtures" / "vacancy_page_magritte.json").read_text(encoding="utf-8"))
+    closed = replace(parse_vacancy(state), closed_for_applicants=True)
+    conn = _db()
+    repo.insert_card(conn, _card(closed.hh_id), "search:0", "regional")
+    assert repo.save_details(conn, closed) == "skipped"
+    assert conn.execute("SELECT skip_reason FROM vacancies").fetchone()[0] == "closed_for_applicants"
+    assert repo.confirm_details(conn, closed) == "closed_for_applicants"
+    assert repo.confirm_details(conn, replace(closed, closed_for_applicants=False)) == "open"

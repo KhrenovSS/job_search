@@ -25,6 +25,9 @@
 `status {active, archived, disabled}`, `compensation`, `workFormats[]` (плоский список), `employmentForm`,
 `civilLawContracts[]` (плоский список), `acceptLaborContract`, `area {@id, name}`, `publicationDate`, `company`,
 `userLabels`, `address`, `workExperience`.
+Поиск понимает окно дат `date_from` / `date_to` = `ДД.ММ.ГГГГ ЧЧ:ММ:СС` вместо `search_period` (проверено 26.12.2026); принятые
+значения видны в `vacancySearchResult.criteria`, там же `exclude_archived` и `exclude_closed` = true. Первая карточка бывает
+продвигаемой, не по порядку дат.
 **Вторая разметка «magritte» (с 25.09.2026, эксперимент `web_applicant_vacancy_magritte`, выкатывается поэтапно —
 в подходе 18:19 13 из 30 страниц, в 20:33 — все 30):** тот же объект вакансии лежит в
 `vacancyView.vacancyFull.vacancy` (`vacancyId`, `name`, `description`, `keySkills[]`, `status`, `compensation`,

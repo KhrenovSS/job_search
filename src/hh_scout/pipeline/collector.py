@@ -18,7 +18,7 @@ import random
 import sqlite3
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from hh_scout.browser import pacing
@@ -49,7 +49,8 @@ MODE_FRESH, MODE_LIVENESS, MODE_CATCHUP = "fresh", "liveness", "catchup"
 SOURCE_LIVENESS = "search:liveness"
 KV_LIVENESS_DONE = "liveness_done"          # the local date of the last complete liveness walk
 KV_GAP_FROM = "collect_gap_from"            # ISO time of the last sighting before the break; set = a catch-up is on
-KV_GAP_PROGRESS = "collect_gap_progress"    # JSON {«pass/source»: next page, or -1 when that query is caught up}
+KV_GAP_PROGRESS = "collect_gap_progress"    # JSON {«pass/source»: next page, {"to": ISO, "page": n} in a window, or -1 = caught up}
+WINDOW_OVERLAP_CARDS = 10    # the next window starts at the newest of the last cards: one odd date must not skip a day
 
 
 @dataclass
@@ -66,7 +67,9 @@ class SearchTask:
     mode: str = MODE_FRESH
     period_days: int | None = None     # None = the collector's period (SEARCH_PERIOD_DAYS or --period)
     max_pages: int | None = None       # None = the collector's page cap
-    stop_before: str | None = None     # catch-up: a page whose oldest card was published before this ends the task
+    stop_before: str | None = None     # catch-up: a page whose tail was published before this ends the task
+    date_from: str | None = None       # catch-up window (#98): ISO publication bounds, used instead of `period_days`
+    date_to: str | None = None
     source_name: str | None = None
     search_fields: tuple[str, ...] = ()   # hh `search_field`; empty = everywhere
 
@@ -242,6 +245,8 @@ class Collector:
             task.query, areas=task.areas, work_formats=task.work_formats, employment_forms=task.employment_forms,
             accept_temporary=task.accept_temporary, search_fields=task.search_fields,
             period_days=task.period_days or self.period_days, page=task.next_page, items_on_page=self.s.items_per_page,
+            date_from=_parse(task.date_from) if task.date_to and task.date_from else None,   # only as a window
+            date_to=_parse(task.date_to) if task.date_to else None,
         )
         try:
             state = session.open(url)  # may raise PageBudgetExceeded -> handled by run_in_bursts
@@ -261,6 +266,11 @@ class Collector:
         label = {MODE_LIVENESS: "liveness", MODE_CATCHUP: f"добор {task.search_pass}"}.get(task.mode, task.search_pass)
         log.info("%s q%d стр.%d: карточек %d, новых %d, всего %d, есть след.: %s",
                  label, task.query_idx, task.next_page, len(page.cards), new_here, page.total, page.has_next)
+        if task.date_to and not page.criteria.get("date_to"):
+            # The whole point of the window is lost, and its pages would be the fresh ones again: leave the place in kv.
+            log.warning("%s q%d: hh.ru не принял окно дат (date_to) — добор этого запроса отложен", label, task.query_idx)
+            task.done = True
+            return bool(self._pending(tasks))
         self._advance(task, page, new_here)
         self._remember(task)
         return bool(self._pending(tasks))
@@ -305,10 +315,17 @@ class Collector:
             log.info("Добор после перерыва завершён: все запросы дочитаны до %s", gap_from)
             return []
         # page 0 of the long period is page 0 of the fresh task (same order, newest first) — no need to load it twice
-        return [replace(t, mode=MODE_CATCHUP, period_days=period, max_pages=DEEP_MAX_PAGES, stop_before=gap_from,
-                        next_page=max(1, int(progress.get(t.key, 0))), done=False) for t in base]
+        date_from = max(_parse(gap_from), now - timedelta(days=self.s.catchup_max_days)).isoformat()
+        out = []
+        for t in base:
+            at = progress.get(t.key, 0)
+            window = isinstance(at, dict)
+            out.append(replace(t, mode=MODE_CATCHUP, period_days=period, max_pages=DEEP_MAX_PAGES, stop_before=gap_from,
+                               date_from=date_from, date_to=at["to"] if window else None,
+                               next_page=int(at["page"]) if window else max(1, int(at)), done=False))
+        return out
 
-    def _gap_progress(self) -> dict[str, int]:
+    def _gap_progress(self) -> dict[str, int | dict]:
         try:
             got = json.loads(kv_get(self.conn, KV_GAP_PROGRESS) or "{}")
         except json.JSONDecodeError:
@@ -321,21 +338,20 @@ class Collector:
             kv_set(self.conn, KV_LIVENESS_DONE, datetime.now(TZ).date().isoformat())
         elif task.mode == MODE_CATCHUP:
             progress = self._gap_progress()
-            progress[task.key] = -1 if task.done else task.next_page
+            progress[task.key] = (-1 if task.done else {"to": task.date_to, "page": task.next_page} if task.date_to
+                                  else task.next_page)
             kv_set(self.conn, KV_GAP_PROGRESS, json.dumps(progress, ensure_ascii=False))
 
     def _advance(self, task: SearchTask, page: SearchPage, new_here: int) -> None:
         task.next_page += 1
         if not page.has_next or not page.cards:
             task.done = True
+        elif task.mode == MODE_CATCHUP:
+            self._advance_catchup(task, page)
         elif task.next_page >= (task.max_pages or self.max_pages):
             task.done = True
         elif task.mode == MODE_LIVENESS:
             return   # every page: the point is to see the known vacancies again
-        elif task.mode == MODE_CATCHUP:
-            oldest = min((_parse(c.published_at) for c in page.cards if c.published_at), default=None)
-            if oldest is not None and task.stop_before and oldest < _parse(task.stop_before):
-                task.done = True   # back in the days we had collected before the break
         elif self.deep:
             return   # a seed walks on: the known pages are the fresh ones, the unseen lie behind them
         elif new_here == 0 and task.next_page >= 1:
@@ -343,6 +359,23 @@ class Collector:
             # page 0 (v9.19): at night hh posts almost nothing, and the second page of every task cost two night
             # sittings 34 search pages for 13 new cards while vacancy pages were the scarce resource
             task.done = True
+
+    @staticmethod
+    def _advance_catchup(task: SearchTask, page: SearchPage) -> None:
+        """Walk back to the break. At the page cap the walk goes on in a window that ends where it stopped (decision
+        #98): hh.ru serves a query only so many results deep, and a broad one never reached a three-week-old break."""
+        dates = [_parse(c.published_at) for c in page.cards if c.published_at]
+        # The tail of the page, not its minimum: a promoted card stands on top out of date order (seen 26.12.2026).
+        edge = max(dates[-WINDOW_OVERLAP_CARDS:], default=None)
+        if edge and task.stop_before and edge < _parse(task.stop_before):
+            task.done = True   # back in the days we had collected before the break
+        elif task.next_page >= (task.max_pages or DEEP_MAX_PAGES):
+            if edge is None or (task.date_to and edge >= _parse(task.date_to)):
+                log.warning("Добор %s: окно дат не сдвигается (%s) — запрос закрыт недочитанным", task.key, task.date_to)
+                task.done = True
+            else:
+                log.info("Добор %s: %d страниц пройдено, дальше — окно до %s", task.key, task.next_page, edge.isoformat())
+                task.date_to, task.next_page = edge.isoformat(), 0
 
     def _store_cards(self, cards: list[VacancyCard], source: str, search_pass: str) -> int:
         new = 0

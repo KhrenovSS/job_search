@@ -106,7 +106,7 @@ def main() -> int:
         with conn:
             conn.execute("UPDATE vacancies SET details_at = ?, applied = MAX(applied, ?) WHERE id = ?",
                          (utcnow(), int(detail.applied), row["id"]))
-        if detail.archived:
+        if detail.archived or detail.closed_for_applicants:
             gone.append((row["id"], "archived"))
             counts["archived"] += 1
         elif detail.applied:

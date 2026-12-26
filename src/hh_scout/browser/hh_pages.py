@@ -15,12 +15,16 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Iterable
 from urllib.parse import urlencode, urlsplit
+
+from hh_scout.config import TZ
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://hh.ru"
+SEARCH_DATE_FORMAT = "%d.%m.%Y %H:%M:%S"   # `date_from` / `date_to` of the search URL, Moscow time
 # The substring the browser session polls for before reading the page (see session._wait_for_markers).
 HH_STATE_MARKER = "HH-Lux-InitialState"
 _STATE_RE = re.compile(r'<template[^>]*id="HH-Lux-InitialState"[^>]*>(.*?)</template>', re.S)
@@ -106,10 +110,15 @@ def build_search_url(
     period_days: int = 2,
     page: int = 0,
     items_on_page: int = 50,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
 ) -> str:
+    """`date_from` / `date_to` name a publication window and replace `search_period`, which counts back from now."""
+    window = [(name, d.astimezone(TZ).strftime(SEARCH_DATE_FORMAT))
+              for name, d in (("date_from", date_from), ("date_to", date_to)) if d]
     params: list[tuple[str, str]] = [
         ("text", text),
-        ("search_period", str(period_days)),
+        *(window or [("search_period", str(period_days))]),
         ("items_on_page", str(items_on_page)),
         ("order_by", "publication_time"),
         ("no_magic", "true"),
