@@ -3,6 +3,7 @@ from hh_scout.config import Settings
 from hh_scout.db import connect, migrate
 from hh_scout.pipeline import repo
 from hh_scout.pipeline.digest_builder import finalize_digest, mark_previewed_as_sent, plan_digest
+from tests.conftest import days_ago
 
 
 def _db():
@@ -14,7 +15,7 @@ def _db():
         conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,total,"
                      "ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,created_at) "
                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (i, 80, 0, 0, 80, 60, total, "maybe", 0, "staff", "integrator", "v", "p", "[]", "2026-09-08T10:00:00+00:00"))
+                     (i, 80, 0, 0, 80, 60, total, "maybe", 0, "staff", "integrator", "v", "p", "[]", days_ago(1)))
     repo.save_cover_letter(conn, 1, "письмо 1")
     return conn
 
@@ -117,9 +118,10 @@ def test_letter_cmd_refuses_for_a_company_the_owner_already_answered(tmp_path):
     from hh_scout.bot.handlers import letter_cmd
 
     conn = _db()
-    conn.execute("UPDATE vacancies SET employer = 'ООО 1', updated_at = '2026-09-14T09:00:00+00:00' WHERE id IN (1, 2)")
+    answered_at = days_ago(5)
+    conn.execute("UPDATE vacancies SET employer = 'ООО 1', updated_at = ? WHERE id IN (1, 2)", (answered_at,))
     conn.execute("INSERT INTO lead_actions(vacancy_id, action, created_at) VALUES (1, 'responded', ?)",
-                 ("2026-09-14T09:23:15+00:00",))
+                 (answered_at,))
     said: list[str] = []
 
     class _Msg:
@@ -134,7 +136,7 @@ def test_letter_cmd_refuses_for_a_company_the_owner_already_answered(tmp_path):
     s = Settings(_env_file=None, prompts_dir=prompts, bridge_url="http://bridge.test", bridge_token="t")
     asyncio.run(letter_cmd(_Msg(), CommandObject(args="2"), s, conn))
     assert len(said) == 1 and said[0].startswith("Вы уже откликались")
-    assert "2026-09-14" in said[0] and "Инженер 1" in said[0]
+    assert answered_at[:10] in said[0] and "Инженер 1" in said[0]
 
 
 def test_letter_cmd_on_a_queue_lead_records_it_as_sent(tmp_path, monkeypatch):

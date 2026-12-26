@@ -11,6 +11,7 @@ from hh_scout.llm import cover_letter as cover_letter_mod
 from hh_scout.llm.cover_letter import CoverLetterWriter, dossier_for_letter, letter_payload, rules_hash, usable_letter
 from hh_scout.llm.schemas import CompanyBrief
 from hh_scout.pipeline import repo
+from tests.conftest import days_ago
 
 
 SIGNATURE = "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
@@ -338,7 +339,7 @@ def test_the_card_button_closes_the_company_for_letters_too(tmp_path):
     s = _settings(tmp_path)
     conn = _db()
     conn.execute("INSERT INTO lead_actions(vacancy_id, action, created_at) VALUES (3, 'responded', ?)",
-                 ("2026-09-14T09:23:15+00:00",))
+                 (days_ago(5),))
     route = respx.post("http://bridge.test/complete").mock(return_value=httpx.Response(200, json={"text": "x" * 600}))
     w = CoverLetterWriter(s, conn, BridgeClient(s, sleep=lambda x: None))
     assert w.run().written == 0 and route.call_count == 0

@@ -13,6 +13,7 @@ from hh_scout.db import connect, migrate
 from hh_scout.pipeline import repo
 from hh_scout.pipeline.digest_builder import finalize_digest, plan_digest
 from hh_scout.pipeline.ranker import digest_header
+from tests.conftest import days_ago
 
 
 RULES = "rules-of-today"   # the stamp a letter written under the current rules carries (decision #46)
@@ -53,8 +54,8 @@ def _db(letters=(1, 2, 3)):
                      (i, str(i), f"Инженер {i}", f"ООО {i}", "u", "s", "regional", "t", "t"))
         conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,total,"
                      "ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,created_at) "
-                     "VALUES (?,?,0,0,?,?,?,'maybe',0,'staff','integrator','v','p','[]','2026-09-08T10:00:00+00:00')",
-                     (i, 80, 80, 60, total))
+                     "VALUES (?,?,0,0,?,?,?,'maybe',0,'staff','integrator','v','p','[]',?)",
+                     (i, 80, 80, 60, total, days_ago(1)))
     for i in letters:
         repo.save_cover_letter(conn, i, f"письмо {i}", rules_hash=RULES)
     return conn
@@ -132,7 +133,7 @@ def _profi_order(conn, vid=9, letter_rules="rules-profi"):
                  "VALUES (?,?,'profi','Наладить ПЛК','Сергей','u','profi','profi','evaluated','t','t')", (vid, f"profi:{vid}"))
     conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,total,"
                  "ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,created_at) "
-                 "VALUES (?,80,0,0,80,60,85,'yes',0,'project','end_customer','v','p','[]','2026-09-08T10:00:00+00:00')", (vid,))
+                 "VALUES (?,80,0,0,80,60,85,'yes',0,'project','end_customer','v','p','[]',?)", (vid, days_ago(1)))
     repo.save_cover_letter(conn, vid, "предложение", rules_hash=letter_rules)
 
 
@@ -304,7 +305,7 @@ def test_without_a_quota_the_whole_ready_queue_goes_out():
         conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,"
                      "total,ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,"
                      "created_at) VALUES (?,80,0,0,80,60,55,'maybe',0,'staff','integrator','v','p','[]',"
-                     "'2026-09-08T10:00:00+00:00')", (i,))
+                     "?)", (i, days_ago(1)))
         repo.save_cover_letter(conn, i, f"письмо {i}", rules_hash=RULES)
     assert asyncio.run(send_instant_leads(_FakeBot(), conn, s, chat_id=1, site="hh")) == 8
     assert repo.leads_sent_today(conn) == 8

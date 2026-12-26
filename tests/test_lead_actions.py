@@ -5,6 +5,7 @@ from hh_scout.db import connect, migrate
 from hh_scout.pipeline import repo
 from hh_scout.pipeline.digest_builder import finalize_digest, plan_digest
 from hh_scout.pipeline.ranker import digest_header, format_collapsed, format_inbox
+from tests.conftest import days_ago
 
 
 def _db():
@@ -15,7 +16,7 @@ def _db():
                      "VALUES (?,?,?,?,?,?,?,?,?,?)", (i, str(i), f"Инженер {i}", f"ООО {i}", f"https://hh.ru/vacancy/{i}", "s", "regional", "evaluated", "t", "t"))
         conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,total,"
                      "ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,created_at) "
-                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (i, 80, 0, 0, 80, 60, total, "maybe", 0, "staff", "integrator", "v", "p", "[]", "2026-09-08T10:00:00+00:00"))
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (i, 80, 0, 0, 80, 60, total, "maybe", 0, "staff", "integrator", "v", "p", "[]", days_ago(1)))
     s = Settings(_env_file=None)
     plan = plan_digest(conn, s)
     finalize_digest(conn, s, [(r, 100 + r["id"], 200 + r["id"]) for r in plan.leads], plan.checked)
@@ -71,7 +72,7 @@ def test_inbox_survives_a_pile_of_open_leads():
         conn.execute("INSERT INTO evaluations(vacancy_id,tech_score,salary_score,format_score,role_score,lead_score,"
                      "total,ip_gph_possible,is_agency,employment_hint,company_kind,verdict,pitch_hint,red_flags,"
                      "created_at) VALUES (?,80,0,0,80,60,70,'maybe',0,'staff','integrator','v','p','[]',"
-                     "'2026-09-08T10:00:00+00:00')", (i,))
+                     "?)", (i, days_ago(1)))
         conn.execute("INSERT INTO digest_items(digest_id,vacancy_id,position,tg_message_id) VALUES (1,?,?,?)",
                      (i, i, i))
     parts = format_inbox(repo.open_leads(conn))
