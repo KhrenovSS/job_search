@@ -376,6 +376,7 @@ class VacancyDetail:
     accept_temporary: bool = False  # hh filter "Оформление по ГПХ или по совместительству"
     civil_law_contracts: tuple[str, ...] = ()  # SELF_EMPLOYED / INDIVIDUAL_ENTREPRENEUR / INDIVIDUAL_PERSON
     area_path: str | None = None  # hh `area.path` / `regionId` — the blocked-regions rule (decision #65)
+    no_access: bool = False  # «у вас нет доступа к этой вакансии»: hh serves the id with every field blank (decision #99)
 
 
 def _accept_temporary(state: dict[str, Any], vv: dict[str, Any], hh_id: str) -> bool:
@@ -423,9 +424,10 @@ def parse_vacancy(state: dict[str, Any]) -> VacancyDetail:
         skills_raw = skills_raw.get("keySkill")
     skills = [str(s) for s in (skills_raw or []) if s]
     desc_html = str(vv.get("description") or "")
+    title, desc_text = clean_text(vv.get("name")), strip_html(desc_html)
     return VacancyDetail(
         hh_id=str(vv["vacancyId"]),
-        title=clean_text(vv.get("name")),
+        title=title,
         employer=_company_name(vv.get("company")),
         area_name=(vv.get("area") or {}).get("name") if isinstance(vv.get("area"), dict) else None,
         work_format=normalize_work_format(vv.get("workFormats")),
@@ -433,7 +435,7 @@ def parse_vacancy(state: dict[str, Any]) -> VacancyDetail:
         compensation=vv.get("compensation") if isinstance(vv.get("compensation"), dict) else None,
         published_at=vv.get("publicationDate") or vv.get("publicationTimeIso"),
         description_html=desc_html,
-        description_text=strip_html(desc_html),
+        description_text=desc_text,
         key_skills=skills,
         archived=bool(status.get("archived")) or not status.get("active", True),
         applied=_already_applied(state, str(vv["vacancyId"])) or _labels_mean_applied(extra.get("userLabels") or []),
@@ -443,6 +445,7 @@ def parse_vacancy(state: dict[str, Any]) -> VacancyDetail:
         accept_temporary=_accept_temporary(state, vv, str(vv["vacancyId"])),
         civil_law_contracts=normalize_civil_law_contracts(vv.get("civilLawContracts")),
         area_path=_area_path(vv.get("area")),
+        no_access=not title and not desc_text,
     )
 
 

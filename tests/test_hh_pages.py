@@ -90,7 +90,7 @@ def test_vacancy_page(vacancy_state):
     # the page keeps the flag outside vacancyView, in the response-status block
     assert d.accept_temporary is True
     assert d.civil_law_contracts == ("INDIVIDUAL_ENTREPRENEUR", "SELF_EMPLOYED", "INDIVIDUAL_PERSON")
-    assert d.archived is False and d.applied is False and d.closed_for_applicants is False
+    assert d.archived is False and d.applied is False and d.closed_for_applicants is False and d.no_access is False
     assert "CODESYS" in d.key_skills and "SCADA" in d.key_skills
     assert "<" not in d.description_text and len(d.description_text) > 1000
     assert "АМПЕРИКА" in d.description_text
@@ -111,7 +111,7 @@ def test_vacancy_page_magritte_layout():
     assert d.area_name == "Нефтекамск"
     assert d.work_format == "office" and d.employment == "full"
     assert d.compensation["from"] == 55000 and d.published_at.startswith("2026-09-25")
-    assert d.archived is False and d.applied is False and d.closed_for_applicants is False
+    assert d.archived is False and d.applied is False and d.closed_for_applicants is False and d.no_access is False
     assert d.accept_temporary is False and d.civil_law_contracts == ()
     assert "САР" in d.description_text and "<" not in d.description_text and len(d.description_text) > 500
     # hh's own «already applied» flag is read in both layouts

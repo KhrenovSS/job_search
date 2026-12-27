@@ -305,3 +305,33 @@ def test_a_vacancy_closed_for_responses_is_not_a_lead():
     assert conn.execute("SELECT skip_reason FROM vacancies").fetchone()[0] == "closed_for_applicants"
     assert repo.confirm_details(conn, closed) == "closed_for_applicants"
     assert repo.confirm_details(conn, replace(closed, closed_for_applicants=False)) == "open"
+
+
+# --- no access to the vacancy (decision #99) ---------------------------------------------------
+
+def _blank_state(hh_id="137294688", **fields):
+    """What hh.ru serves for «у вас нет доступа к этой вакансии» (27.12.2026): the id, everything else blank."""
+    return {"vacancyView": {"vacancyId": int(hh_id), "name": "", "compensation": {}, "area": None,
+                            "company": {"visibleName": "", "@trusted": False}, "address": {}, **fields}}
+
+
+def test_a_vacancy_without_access_is_not_a_lead():
+    from hh_scout.browser.hh_pages import parse_vacancy
+
+    detail = parse_vacancy(_blank_state())
+    assert detail.no_access and not detail.archived
+    conn = _db()
+    repo.insert_card(conn, _card(detail.hh_id), "search:0", "regional")
+    title = conn.execute("SELECT title FROM vacancies").fetchone()[0]
+    assert repo.save_details(conn, detail) == "skipped"
+    assert tuple(conn.execute("SELECT title, skip_reason FROM vacancies").fetchone()) == (title, "no_access")
+    conn.execute("UPDATE vacancies SET status = 'evaluated', skip_reason = NULL, recheck = 1")
+    assert repo.confirm_details(conn, detail) == "no_access"   # a held lead leaves on the re-read too (decision #93)
+    assert tuple(conn.execute("SELECT status, skip_reason, recheck FROM vacancies").fetchone()) == ("skipped", "no_access", 0)
+
+
+def test_one_blank_field_is_not_a_lost_access():
+    from hh_scout.browser.hh_pages import parse_vacancy
+
+    assert not parse_vacancy(_blank_state(name="Инженер АСУ ТП")).no_access
+    assert not parse_vacancy(_blank_state(description="<p>Программирование ПЛК</p>")).no_access

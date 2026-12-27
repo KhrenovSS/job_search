@@ -106,7 +106,7 @@ def main() -> int:
         with conn:
             conn.execute("UPDATE vacancies SET details_at = ?, applied = MAX(applied, ?) WHERE id = ?",
                          (utcnow(), int(detail.applied), row["id"]))
-        if detail.archived or detail.closed_for_applicants:
+        if detail.archived or detail.closed_for_applicants or detail.no_access:
             gone.append((row["id"], "archived"))
             counts["archived"] += 1
         elif detail.applied:
@@ -114,7 +114,7 @@ def main() -> int:
         else:
             counts["open"] += 1
         log.info("Вакансия %s «%s» (%s) → %s", row["hh_id"], row["title"][:50], row["employer"],
-                 "в архиве" if detail.archived else "уже есть отклик" if detail.applied else "открыта")
+                 "в архиве" if detail.archived else "нет доступа" if detail.no_access else "уже есть отклик" if detail.applied else "открыта")
         return bool(queue)
 
     until = None
