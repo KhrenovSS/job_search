@@ -62,7 +62,7 @@ def test_burst_is_time_boxed_then_pauses(monkeypatch):
 
 def test_budget_stops_the_loop(monkeypatch):
     stats, sizes, clock, left = _run(monkeypatch, work=50, budget=15)
-    assert stats.page_loads == 15 and stats.stopped_reason == "исчерпан дневной лимит загрузок"
+    assert stats.page_loads == 15 and stats.stopped_reason == "выбран лимит страниц стадии (15)"
     assert left["n"] == 35
 
 

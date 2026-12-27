@@ -51,7 +51,8 @@ def run_in_bursts(
             break
         remaining = budget - stats.page_loads
         if remaining <= 0:
-            stats.stopped_reason = "исчерпан дневной лимит загрузок"
+            # `budget` is this stage's share of the sitting, not the daily cap
+            stats.stopped_reason = f"выбран лимит страниц стадии ({budget})"
             break
         duration = pacing.burst_duration(policy, rng)
         stats.bursts += 1
@@ -65,7 +66,7 @@ def run_in_bursts(
                             break
                         more = step(session)
                 except PageBudgetExceeded:
-                    pass  # daily budget spent inside the burst; the loop above reports it
+                    pass  # stage budget spent inside the burst; the loop above reports it
                 finally:
                     stats.page_loads += session.page_loads
         finally:
