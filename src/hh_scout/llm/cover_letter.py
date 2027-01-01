@@ -240,8 +240,7 @@ def check_letter(text: str, row: sqlite3.Row, company: dict | None) -> str:
             if hooks and not _mentions(text, hooks):
                 return ("письмо не называет, чем занимается компания — первая строка должна показывать, "
                         f"что автор понимает их производство (например: {', '.join(hooks[:3])})")
-        # decision #85: the format stands in the first sentence — of a response to a vacancy (v9.56) and of an offer
-        # to a company alike (v9.57): whoever opens the letter reads little further
+        # decision #101 (v9.71): the first paragraph is the company's business, the offer and the format
         return letter_checks.opening_problem(text, offer=letter_key(row) == "company")
     return ""
 
@@ -288,6 +287,53 @@ def _mentions(text: str, hooks: list[str]) -> bool:
     return False
 
 
+SPECIFICITY_LETTERS = 1000      # the letters the «rare word» is measured against
+SPECIFICITY_MIN_LETTERS = 200   # fewer stored letters — no measure, the check keeps silent
+SPECIFICITY_MAX_SHARE = 0.05    # a word found in more than this share of letters says nothing about one company
+_WORD = re.compile(r"[a-zа-яё0-9]{4,}")
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem(w) for w in _WORD.findall((text or "").lower())}
+
+
+def letter_vocabulary(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
+    """In how many of the latest letters each word stem occurs, and how many letters that is."""
+    seen: dict[str, int] = {}
+    rows = conn.execute("SELECT text FROM cover_letters ORDER BY id DESC LIMIT ?", (SPECIFICITY_LETTERS,)).fetchall()
+    for r in rows:
+        for w in _stems(r["text"]):
+            seen[w] = seen.get(w, 0) + 1
+    return seen, len(rows)
+
+
+def vague_opening(text: str, row: sqlite3.Row, company: dict | None, vocabulary: tuple[dict[str, int], int]) -> str:
+    """Decision #101: the first paragraph must be about THIS company. "" when it is, or when there is no way to tell.
+
+    It is — when it carries the company's name or a word of its dossier or vacancy that the author's letters rarely
+    contain. The whole-letter check in `check_letter` let 71 % of letters pass for a company they were not written
+    to (the experience paragraphs name pumps, ventilation and food lines anyway); this one — 18 %, while 96 % of
+    the letters sent since 22.12.2026 pass it for their own company.
+    """
+    seen, total = vocabulary
+    if not company or total < SPECIFICITY_MIN_LETTERS:
+        return ""
+    first = letter_checks.opening_paragraph(text)
+    name = _bare_name(row["employer"] or "")
+    if len(name) > 4 and _mentions(first, [name]):
+        return ""
+    raw = json.loads(row["raw_json"]) if row["raw_json"] else {}
+    facts = " ".join([str(company.get("industry") or ""), str(company.get("what_they_do") or ""),
+                      " ".join(str(p) for p in company.get("products") or []), row["title"] or "",
+                      strip_html(raw.get("description"))])
+    rare = {w for w in _stems(facts) & _stems(first) if seen.get(w, 0) <= SPECIFICITY_MAX_SHARE * total}
+    if rare:
+        return ""
+    hooks = [str(p) for p in (company.get("products") or [])[:2]] or [str(company.get("what_they_do") or company.get("industry") or "")]
+    return ("первый абзац мог бы стоять в письме любой компании — назови в нём, что делает именно эта, её словами "
+            f"(например: {'; '.join(h[:90] for h in hooks if h)})")
+
+
 def _company_words(row: sqlite3.Row, company: dict) -> list[str]:
     """Words that prove the letter is about THIS company: its name and what the dossier says it makes."""
     words = [_bare_name(row["employer"] or "")]
@@ -322,6 +368,7 @@ class CoverLetterWriter:
         self.researcher = CompanyResearcher(settings, conn, self._research_bridge)
         self.stats = LetterStats()
         self._rules_cache: dict[str, str] = {}
+        self._vocabulary: tuple[dict[str, int], int] | None = None
 
     def rules(self, key: str) -> str:
         """The current rules stamp for a prompt family, read once per writer (the prompt files are re-read by design)."""
@@ -387,6 +434,14 @@ class CoverLetterWriter:
             text = _clean(answer)
             problem = self._problem(text, row, company, lo, hi)
             if not problem:
+                # the strict look at the first paragraph only asks for one rewrite; the second draft is judged by the
+                # old rules, so a company described in common words does not lose its letter (decision #101)
+                vague = vague_opening(text, row, company, self.vocabulary())
+                if vague and attempt == 0:
+                    problem = vague
+                elif vague:
+                    log.info("Письмо для %s принято со второй попытки: начало по-прежнему без слов самой компании", row["hh_id"])
+            if not problem:
                 break
             log.info("Письмо для %s — правим и переписываем: %s", row["hh_id"], problem)
         if problem:
@@ -437,6 +492,12 @@ class CoverLetterWriter:
         log.info("Письмо для %s («%s») не пишу: у компании нет e-mail ни в каталоге, ни в досье — лид пропущен",
                  row["hh_id"], row["employer"] or "—")
         return True
+
+    def vocabulary(self) -> tuple[dict[str, int], int]:
+        """Word frequencies of the stored letters, counted once per writer (`letter_vocabulary`)."""
+        if self._vocabulary is None:
+            self._vocabulary = letter_vocabulary(self.conn)
+        return self._vocabulary
 
     @staticmethod
     def _problem(text: str, row: sqlite3.Row, company: dict | None, lo: int, hi: int) -> str:
@@ -506,6 +567,8 @@ class CoverLetterWriter:
             return None
         lo, hi = LENGTH_LIMITS.get(letter_key(row), LENGTH_LIMITS["hh"])
         problem = self._problem(fixed, row, company, lo, hi)
+        if not problem and not vague_opening(text, row, company, self.vocabulary()):
+            problem = vague_opening(fixed, row, company, self.vocabulary())   # the editor must not wash the company out
         if problem:
             log.warning("Редактор вернул текст с ошибкой (%s) — оставляю черновик", problem)
             return None

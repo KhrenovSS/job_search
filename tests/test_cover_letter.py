@@ -15,8 +15,8 @@ from tests.conftest import days_ago
 
 
 SIGNATURE = "\n\n" + letter_checks.CONTACT_LINE + "\n\nИван Иванов\nинженер-программист ПЛК и SCADA, работаю по договору (ИП)\n+7 900 123-45-67\nivan@example.ru"
-# decision #85: the format stands in the first sentence — a response without it is refused by code
-OPENING = "Пишу по вакансии с предложением не в штат, а на подряд: работаю по ИП и беру программную часть. "
+# decision #101: the first paragraph is the company's business, the offer and the format — code refuses a letter without it
+OPENING = "Для ваших линий могу взять программы ПЛК и экраны SCADA. Работаю по ИП, на подряд.\n\n"
 GOOD = "Здравствуйте.\n" + OPENING + "Опыт CODESYS и MasterSCADA. " * 30 + SIGNATURE
 
 
@@ -213,7 +213,7 @@ def test_code_checks_catch_money_and_cliches():
     row = _row_with_company(conn)
     company = {"industry": "химическое производство", "products": ["пенополиуретан"]}
 
-    ok = "Пишу с предложением не в штат, а на подряд: работаю по ИП и беру программы линий, где вы производите пенополиуретан." + SIGNATURE
+    ok = "Для линий, где вы производите пенополиуретан, могу взять программы ПЛК. Работаю по ИП, на подряд." + SIGNATURE
     assert check_letter(ok, row, company) == ""
     assert "сумма" in check_letter("Ставка 150 000 ₽ в месяц. " + ok, row, company)
     assert "сумма" in check_letter("Вижу вилку 180 000–250 000 на позицию. " + ok, row, company)
@@ -250,7 +250,7 @@ def test_the_letter_speaks_for_one_person_not_a_firm():
     # the habit of company offers — «один раз пишем и отлаживаем» (46 of 211 stored) — is the same plural
     assert "«пишем»" in check_letter("Здравствуйте. Один раз пишем и отлаживаем шаблон." + SIGNATURE, row, None)
     # the singular is the norm — and «нашёл», «у вас», «вы готовы» are not the plural of the author
-    assert check_letter("Здравствуйте. Нашёл вашу вакансию на hh.ru. Беру на подряд, работаю по договору с ИП, приеду на пуск. "
+    assert check_letter("Здравствуйте. Могу взять программы ваших линий. Работаю по ИП, на подряд.\n\nНашёл вашу вакансию на hh.ru, приеду на пуск. "
                         "Если вы готовы обсудить, напишите." + SIGNATURE, row, None) == ""
     assert voice_problem("Готов созвониться; на объект приеду сам.") == ""
     # the rule is stamped: a stored letter with «мы» goes stale together with the code (decision #50)
@@ -267,14 +267,14 @@ def test_an_email_letter_promises_no_attachment():
     by_email = repo.lead_by_hh_id(conn, "2")
     on_hh = repo.lead_by_hh_id(conn, "1")
 
-    attach = "Здравствуйте. Пишу по вакансии с «Работы России». Резюме прикладываю к письму. Беру на подряд, работаю по ИП." + SIGNATURE
+    attach = "Здравствуйте. Могу взять программы ПЛК для ваших КНС. Резюме прикладываю к письму. Беру на подряд, работаю по ИП." + SIGNATURE
     assert "e-mail" in check_letter(attach, by_email, None) and "«Резюме прикладываю»" in check_letter(attach, by_email, None)
     figure = "Здравствуйте. Беру на подряд по ИП. Ориентир в резюме относится к штатной занятости, по договору считаю от объёма." + SIGNATURE
     assert "e-mail" in check_letter(figure, by_email, None)
     assert "e-mail" in check_letter("Здравствуйте. Подробности — во вложении." + SIGNATURE, by_email, None)
     # an hh.ru response may still lean on the resume the company sees next to it
     assert check_letter(attach, on_hh, None) == "" and check_letter(figure, on_hh, None) == ""
-    clean = ("Здравствуйте. Пишу по вакансии с «Работы России» с предложением не в штат, а на подряд: работаю по ИП. Программы для КНС писал на ОВЕН. "
+    clean = ("Здравствуйте. Могу взять программы ПЛК для ваших КНС. Работаю по ИП, на подряд; задачи вакансии с «Работы России» беру в этом формате.\n\nПрограммы для КНС писал на ОВЕН. "
              "Стоимость по договору считается от объёма, сроков и состава задач." + SIGNATURE)
     assert check_letter(clean, by_email, None) == ""
     assert letter_checks.ATTACHMENT_RE.pattern in letter_checks.CODE_RULES
@@ -543,41 +543,109 @@ def test_a_company_offer_knows_how_it_will_be_delivered():
     assert (by_mail["kind"], by_mail["delivery"]) == ("company", "email")
 
 
-def test_a_response_names_the_contract_format_in_its_first_sentence():
-    """Decision #85: the recruiter reads one sentence, and the resume looks like the vacancy — say «не в штат» at once."""
+def test_a_letter_opens_with_the_companys_business_not_with_the_vacancy():
+    """Decision #101: «Пишу по вакансии «Слесарь» не на эту должность…» read as one more application — the letter now
+    opens with what the company makes and what the author can do for it; the format closes the first paragraph."""
     from hh_scout.llm import letter_checks
     from hh_scout.llm.cover_letter import check_letter
-    from hh_scout.llm.letter_checks import opening_paragraph, opening_problem
+    from hh_scout.llm.letter_checks import opening_problem
     conn = _db()
     row = _row_with_company(conn)
 
-    # the letter the owner brought on 23.11.2026: the format appeared in the fourth sentence, second paragraph
-    old = ("Здравствуйте.\n\nПишу по вакансии «Инженер АСУ». Вижу, что вы в Екатеринбурге автоматизируете инженерные "
-           "системы ТЦ, БЦ, музейных и спортивных объектов.\n\nЯ инженер-программист ПЛК и SCADA, в АСУ ТП с 2008 года. "
-           "Работаю по ИП и предлагаю взять на подряд программную часть ваших объектов." + SIGNATURE)
-    assert "не в штат, а на подряд" in opening_problem(old) and "не в штат" in check_letter(old, row, None)
-    # the wording the owner chose
-    new = ("Здравствуйте.\n\nПишу по вакансии «Инженер АСУ» с предложением не в штат, а на подряд: работаю по ИП и беру "
-           "программную часть ваших объектов в Екатеринбурге — ПО для ПЛК и диспетчеризацию на MasterSCADA.\n\n"
-           "Я инженер-программист ПЛК и SCADA, в АСУ ТП с 2008 года." + SIGNATURE)
+    new = ("Здравствуйте.\n\nДля ваших линий розлива могу взять программы ПЛК и экраны SCADA. Работаю по ИП, на подряд; "
+           "задачи вакансии «Инженер АСУ» беру в этом формате.\n\nЯ инженер-программист ПЛК и SCADA." + SIGNATURE)
     assert opening_problem(new) == "" and check_letter(new, row, None) == ""
-    assert opening_paragraph(new).startswith("Пишу по вакансии «Инженер АСУ» с предложением")
-    # the greeting may share a line with the sentence; «ИП» is a word, not a syllable of «типовой»
-    assert opening_problem("Здравствуйте. Беру программную часть на подряд, работаю по ИП.\n\nДальше.") == ""
-    assert opening_problem("Добрый день!\nПредлагаю не в штат, а на подряд.\n\nДальше.") == ""
-    assert opening_problem("Здравствуйте.\n\nБеру на подряд типовой проект.\n\nРаботаю по ИП.") != ""
-    assert opening_problem("Здравствуйте.\n\nРаботаю по ИП.\n\nБеру на подряд.") != ""
-    # v9.57: an offer to a company keeps the same rule — with its own sample sentence in the refusal
+    # the openings of v9.51–v9.60 and the habits before them are refused, each with the sample to rebuild by
+    for old in ("Пишу по вакансии «Инженер АСУ» с предложением не в штат, а на подряд: работаю по ИП и беру программы.",
+                "Пишу с предложением подряда: работаю по ИП и беру программы ПЛК для шкафов.",
+                "Откликаюсь на вакансию инженера АСУ ТП. Работаю по ИП, на подряд.",
+                "Меня зовут Иван Иванов, я инженер-программист ПЛК, работаю по ИП, беру на подряд.",
+                "На должность слесаря КИПиА не претендую. Работаю по ИП, беру программы на подряд.",
+                "У вас линии розлива — могу взять их программы не в штат, а на подряд. Работаю по ИП."):
+        refused = opening_problem("Здравствуйте.\n\n" + old + "\n\nДальше.")
+        assert "начни с дела компании" in refused and "Работаю по ИП, на подряд" in refused, old
+    # the format stays in the first paragraph (the aim of decision #85); «ИП» is a word, not a syllable of «типовой»
+    assert opening_problem("Здравствуйте. Могу взять программы ваших линий. Работаю по ИП, на подряд.\n\nДальше.") == ""
+    assert "«подряд» и «ИП»" in opening_problem("Здравствуйте.\n\nМогу взять на подряд типовой проект.\n\nРаботаю по ИП.")
+    assert "«подряд» и «ИП»" in opening_problem("Здравствуйте.\n\nМогу взять программы линий. Работаю по ИП.\n\nБеру на подряд.")
+    # and it is short: the reader stops after it
+    long = "Здравствуйте.\n\nМогу взять программы ваших линий. Работаю по ИП, на подряд. " + "Опыт большой. " * 30
+    assert "не больше 400" in opening_problem(long)
+    # an offer to a company never mentions the vacancy it was found by — and gets its own sample
     conn.execute("UPDATE vacancies SET lead_kind = 'company' WHERE id = 3")
     offer_row = repo.lead_by_hh_id(conn, "3")
-    refused = check_letter("Здравствуйте.\n\nВижу, что вы собираете шкафы управления.\n\nРаботаю по ИП, беру на подряд."
-                           + SIGNATURE, offer_row, None)
-    assert "Пишу с предложением подряда" in refused and "не на эту должность" in refused
-    assert check_letter("Здравствуйте.\n\nПишу с предложением подряда: работаю по ИП и беру программы ПЛК для шкафов "
-                        "управления, которые вы собираете." + SIGNATURE, offer_row, None) == ""
-    assert check_letter("Здравствуйте.\n\nПишу с предложением субподряда: работаю по ИП и беру программную часть "
-                        "вашего контракта на диспетчеризацию." + SIGNATURE, offer_row, None) == ""
+    good = "Здравствуйте.\n\nВы собираете шкафы управления — могу писать для них программы ПЛК. Работаю по ИП, на подряд."
+    assert check_letter(good + SIGNATURE, offer_row, None) == ""
+    assert check_letter("Здравствуйте.\n\nВы выиграли контракт на диспетчеризацию — могу взять его программную часть "
+                        "на субподряд. Работаю по ИП." + SIGNATURE, offer_row, None) == ""
+    refused = check_letter("Здравствуйте.\n\nВы собираете шкафы, как видно из вакансии сборщика, — могу писать для них "
+                           "программы. Работаю по ИП, на подряд." + SIGNATURE, offer_row, None)
+    assert "не упоминает вакансию" in refused and "Вы собираете шкафы управления насосами" in refused
     assert letter_checks.OPENING_RULE in letter_checks.CODE_RULES   # stored letters go stale with the rule (#50)
+
+
+def _brief():
+    from hh_scout.llm.schemas import CompanyBrief
+    return CompanyBrief(found=True, what_they_do="Выпускает эластичный пенополиуретан", industry="химия",
+                        products=["пенополиуретан"])
+
+
+VAGUE = "Здравствуйте.\n" + OPENING + "Знаю, как делают пенополиуретан. " + "Опыт CODESYS и MasterSCADA. " * 30 + SIGNATURE
+SPECIFIC = ("Здравствуйте.\nДля линий, где вы выпускаете пенополиуретан, могу взять программы ПЛК. Работаю по ИП, на подряд.\n\n"
+            + "Опыт CODESYS и MasterSCADA. " * 30 + SIGNATURE)
+
+
+def test_the_first_paragraph_must_be_about_this_company():
+    """Decision #101: a word of the dossier somewhere below the opening let 71 % of letters pass for a company they
+    were not written to. The opening itself must carry the name or a word the author's letters rarely contain."""
+    from hh_scout.llm.cover_letter import vague_opening
+    conn = _db()
+    row = _row_with_company(conn)
+    company = _brief().model_dump()
+    few, many = ({}, 10), ({"пенополиуретан": 300, "выпускает": 300, "розлив": 2}, 1000)
+    assert vague_opening(VAGUE, row, company, few) == ""                    # too few letters to know what is rare
+    assert vague_opening(VAGUE, row, None, ({}, 1000)) == ""                # no dossier — nothing to ask for
+    assert "любой компании" in vague_opening(VAGUE, row, company, ({}, 1000))
+    assert "пенополиуретан" in vague_opening(VAGUE, row, company, ({}, 1000))            # the hint names what to say
+    assert vague_opening(SPECIFIC, row, company, ({}, 1000)) == ""          # «пенополиуретан» is in the opening
+    assert "любой компании" in vague_opening(SPECIFIC, row, company, many)  # …unless every third letter has it
+    assert vague_opening(SPECIFIC.replace("Для линий", "Для линий ФомЛайн"), row, company, many) == ""   # the name
+    # a word of the vacancy counts like a word of the dossier
+    conn.execute("UPDATE vacancies SET raw_json = ? WHERE id = 1", ('{"description": "<p>Линии розлива кваса</p>"}',))
+    row = repo.lead_by_hh_id(conn, "1")
+    assert vague_opening(VAGUE.replace("Для ваших линий", "Для ваших линий розлива"), row, company, many) == ""
+
+
+@respx.mock
+def test_a_vague_opening_costs_one_rewrite_and_never_the_letter(tmp_path, monkeypatch):
+    from hh_scout.llm import cover_letter
+    monkeypatch.setattr(cover_letter, "SPECIFICITY_MIN_LETTERS", 0)
+    s = _settings(tmp_path)
+    conn = _db()
+    answers = iter([VAGUE, SPECIFIC, VAGUE, VAGUE])
+    route = respx.post("http://bridge.test/complete").mock(
+        side_effect=lambda request: httpx.Response(200, json={"text": next(answers), "cost_usd": 0.01}))
+    w = CoverLetterWriter(s, conn, BridgeClient(s, sleep=lambda x: None))
+    monkeypatch.setattr(w.researcher, "for_row", lambda row, **kw: _brief())
+    assert w.write_for(repo.lead_by_hh_id(conn, "1")) == SPECIFIC           # sent back once, then written properly
+    assert "любой компании" in json.loads(route.calls[1].request.content)["messages"][0]["content"]
+    assert w.write_for(repo.lead_by_hh_id(conn, "3")) == VAGUE              # twice vague: the old rules accept it
+    assert route.call_count == 4 and w.stats.written == 2 and w.stats.failed == 0
+
+
+@respx.mock
+def test_the_editor_may_not_wash_the_company_out_of_the_opening(tmp_path, monkeypatch):
+    from hh_scout.llm import cover_letter
+    monkeypatch.setattr(cover_letter, "SPECIFICITY_MIN_LETTERS", 0)
+    s = _settings(tmp_path)
+    (s.prompts_dir / "letter_review.md").write_text("h\n---\nREVIEW {resume}", encoding="utf-8")
+    conn = _db()
+    answers = iter([SPECIFIC, VAGUE])
+    respx.post("http://bridge.test/complete").mock(
+        side_effect=lambda request: httpx.Response(200, json={"text": next(answers), "cost_usd": 0.01}))
+    w = CoverLetterWriter(s, conn, BridgeClient(s, sleep=lambda x: None))
+    monkeypatch.setattr(w.researcher, "for_row", lambda row, **kw: _brief())
+    assert w.write_for(repo.lead_by_hh_id(conn, "1")) == SPECIFIC and w.stats.reviewed == 0
 
 
 

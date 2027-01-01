@@ -87,15 +87,20 @@ ATTACHMENT_RE = re.compile(
     r"|(?:ориентир\w*|сумм\w*|цифр\w*|указан\w*)\s+в\s+(?:моём\s+)?резюме|резюме\s+на\s+hh",
     re.IGNORECASE)
 
-# A response to a vacancy must say in its first sentence that it offers a contract, not a hire (decision #85): the
-# recruiter reads no further, and the owner's resume looks like the vacancy itself, so a letter that named the format
-# in its fourth sentence was answered as an ordinary application. The first paragraph after the greeting must carry
-# «подряд» and either «ИП» or «не в штат». Refused, not patched: the sentence is rebuilt around the format.
-# v9.57: the owner asked the same of partnership offers to companies — one rule for both letter families.
+# The first paragraph is all a reader is sure to read, so it carries the offer itself (decision #101, v9.71): what the
+# company makes and what the author can do for it, then the format — «Работаю по ИП, на подряд». Until v9.71 it opened
+# with the vacancy («Пишу по вакансии «Слесарь» не на эту должность и не в штат…», decision #85): ~127 characters
+# before the point, and the reader saw one more application. Now the paragraph must carry «подряд» and «ИП», be short,
+# and not open with the vacancy, the author's name or a disclaimer. Refused, not patched: the model rewrites it.
 GREETING_RE = re.compile(r"\A\s*(?:здравствуйте|добрый\s+день|доброе\s+утро|добрый\s+вечер)[^\n.!]{0,40}[.!,]?[ \t]*",
                          re.IGNORECASE)
 _IP_RE = re.compile(r"(?<![\w-])ИП(?![\w-])")
-OPENING_RULE = "opening:first-paragraph/подряд+(ИП|не в штат)/hh+company"
+OPENING_MAX_CHARS = 400   # the prompts ask for two sentences, ~250 characters
+_OPENING_START_RE = re.compile(r"\A\W*(?:пишу|откликаюсь|обращаюсь|меня\s+зовут|на\s+должность|по\s+вакансии|"
+                               r"в\s+ответ\s+на|увидел|нашёл|нашел)\b", re.IGNORECASE)
+_OPENING_DISCLAIMER_RE = re.compile(r"не\s+претендую|не\s+на\s+эту\s+должность|не\s+в\s+штат", re.IGNORECASE)
+OPENING_RULE = (f"opening:first-paragraph/подряд+ИП/max{OPENING_MAX_CHARS}/{_OPENING_START_RE.pattern}/"
+                f"{_OPENING_DISCLAIMER_RE.pattern}/offer-no-vacancy")
 
 # v9.60 (decision #91, owner 22.12.2026): he is often on site or travelling and the phone is out of reach, so every
 # letter says how to reach him — a message or an e-mail, answered within a day. The wording is fixed in the prompts;
@@ -168,24 +173,30 @@ def opening_paragraph(text: str) -> str:
 
 
 def opening_problem(text: str, offer: bool = False) -> str:
-    """The letter names its format at once: a contract with a sole trader, not a hire (decision #85).
+    """The letter opens with the company's business and the offer, then the format (decision #101).
 
-    `offer` — a partnership offer to a company (v9.57): the same rule, another sample sentence in the refusal.
+    `offer` — a partnership offer to a company: its first paragraph does not mention the vacancy it was found by.
     """
     first = opening_paragraph(text)
     low = first.lower()
-    if "подряд" in low and (_IP_RE.search(first) or "не в штат" in low):
-        return ""
-    if offer:
-        return ("первая фраза после приветствия должна сразу называть формат и дело компании — дальше неё читают редко; "
-                "начни так: «Пишу с предложением подряда: работаю по ИП и беру программную часть <шкафов, проектов, "
-                "линий компании — её словами>» (если письмо уходит откликом на вакансию — «Пишу по вакансии «…» не на "
-                "эту должность и не в штат, а с предложением подряда: работаю по ИП и беру …»), а ниже «работаю по ИП» "
-                "не повторяй")
-    return ("первая фраза после приветствия должна сразу называть формат — кадровик дальше неё не читает и принимает "
-            "отклик за обычный отклик в штат; начни так: «Пишу по вакансии «…» с предложением не в штат, а на подряд: "
-            "работаю по ИП и беру программную часть <объектов компании, её словами>», а во втором абзаце «работаю по "
-            "ИП» не повторяй")
+    sample = ("«Вы собираете шкафы управления насосами — могу писать для них программы ПЛК и панелей оператора. "
+              "Работаю по ИП, на подряд.»" if offer else
+              "«Для ваших линий розлива могу взять программы ПЛК и экраны SCADA. Работаю по ИП, на подряд; задачи "
+              "вакансии «…» беру в этом формате.»")
+    how = ("первый абзац после приветствия — две короткие фразы: что делает компания (её словами) и что я могу для "
+           f"этого сделать, затем формат; образец: {sample}")
+    m = _OPENING_START_RE.search(first) or _OPENING_DISCLAIMER_RE.search(first)
+    if m:
+        return (f"письмо начинается с «{m.group(0).strip()}» — читатель видит обычный отклик и дальше не читает; начни "
+                f"с дела компании, без слов о вакансии, должности и штате: {how}")
+    if offer and "ваканси" in low:
+        return f"первый абзац предложения компании не упоминает вакансию — только её дело и что я для него делаю: {how}"
+    if "подряд" not in low or not _IP_RE.search(first):
+        return f"в первом абзаце должны стоять слова «подряд» и «ИП» — формат виден сразу: {how}"
+    if len(first) > OPENING_MAX_CHARS:
+        return (f"первый абзац — {len(first)} знаков, нужно не больше {OPENING_MAX_CHARS}: дальше него читают редко; "
+                f"{how}, а всё остальное — вторым абзацем")
+    return ""
 
 
 def attachment_problem(text: str) -> str:
