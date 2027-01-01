@@ -183,6 +183,8 @@ class Settings(BaseSettings):
     zakupki_request_gap_s: float = 61.0
     zakupki_timeout_s: float = 60.0
     zakupki_pages_per_run: int = 16        # notice pages per job: results page + contract card = 2 per winner
+    zakupki_min_age_days: int = 12         # days from the notice to the first look: no contract is signed sooner (decision #100)
+    zakupki_max_age_days: int = 120        # an older waiting notice is closed without a request
     zakupki_max_tries: int = 6             # daily looks for a contract before a completed notice is given up
 
     # AI triage of search cards before opening vacancy pages

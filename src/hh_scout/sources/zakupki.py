@@ -9,7 +9,9 @@ Chain, all anonymous and allowed by robots.txt (`/*search*`, `/*rss*`, `/*notice
    (`pc=on`), newest first → object, customer, price, regNumber, notice type → a `new` row per relevant notice
    (`relevant()`: the object names SCADA / АСУ ТП / диспетчеризация…, not licences, mobile links or road works).
 2. For each `new` row: the notice's «Результаты определения поставщика» page → the contract table (reestrNumber,
-   supplier). No contract yet → the row waits (`tries`), after `ZAKUPKI_MAX_TRIES` it is `skipped/tender:no_contract`.
+   supplier). Looked up only from `ZAKUPKI_MIN_AGE_DAYS` after publication: a contract is never signed sooner than
+   ~10 days (decision #100); past `ZAKUPKI_MAX_AGE_DAYS` the row is `skipped/tender:too_old` without a request.
+   No contract yet → the row waits (`tries`), after `ZAKUPKI_MAX_TRIES` it is `skipped/tender:no_contract`.
 3. The contract card → supplier INN, phone, **e-mail**, subject, price, signing date → the row becomes the
    winner's company lead: `employer`, `employer_id='zk:<ИНН>'`, `status='prefiltered'` (same evaluation and
    offer prompts as other company channels), addresses into `employer_contacts`.
@@ -31,7 +33,7 @@ import sqlite3
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -120,6 +122,11 @@ def _field(text: str, label: str, stop: str = r"(?=\s+[А-ЯЁ][а-яё]+(?:\s[�
     return m.group(1).strip() if m else ""
 
 
+_HIGHLIGHT = re.compile(r"<span class=['\"]highlightColor['\"]>(.*?)</span>", re.S)
+# a title stored before v9.70 with the highlight torn out of its word («Ко нку рс», «И НКУ БАТОР»)
+_TORN = re.compile(r"(?<=\w) нку (?=\w)|(?<=\bКО) НКУ (?=РС)|(?<=\bИ) НКУ (?=БА)")
+
+
 def relevant(title: str) -> bool:
     t = title or ""
     return bool(_RELEVANT.search(t)) and not _NOISE.search(t)
@@ -137,7 +144,9 @@ def parse_notice_rss(xml: str) -> list[Notice]:
         m = re.search(r"/epz/order/notice/([a-z0-9]+)/view/[^?]*\?regNumber=(\d+)", link)
         if not m:
             continue
-        d = _text(htmlmod.unescape(it.findtext("description") or ""))
+        # The feed highlights the search phrase inside words: «ко<span>нку</span>рс». The tag must vanish without a
+        # space, or «конкурс», «инкубатор» and «бланку» pass for a switchboard (НКУ) — decision #100.
+        d = _text(_HIGHLIGHT.sub(r"\1", htmlmod.unescape(it.findtext("description") or "")))
         law = "223" if "223-ФЗ" in d else "44"
         published = None
         try:
@@ -353,6 +362,31 @@ def resolve_row(conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher, 
     return "prefiltered"
 
 
+def _published_before(days: int) -> str:
+    return repo.iso_utc(datetime.now(timezone.utc) - timedelta(days=days))
+
+
+def close_torn(conn: sqlite3.Connection) -> int:
+    """Close the waiting notices stored before v9.70 only because «конкурс» or «инкубатор» was read as «НКУ»."""
+    rows = conn.execute("SELECT hh_id, title FROM vacancies WHERE site = ? AND status = 'new'", (SITE,)).fetchall()
+    torn = [r["hh_id"] for r in rows if _TORN.search(r["title"]) and not relevant(_TORN.sub("нку", r["title"]))]
+    for hh_id in torn:
+        repo.set_status(conn, hh_id, "skipped", "tender:not_relevant")
+    if torn:
+        log.info("Закупки: закрыто извещений не по теме («нку» внутри другого слова): %d", len(torn))
+    return len(torn)
+
+
+def expire_old(conn: sqlite3.Connection, settings: Settings) -> int:
+    """Close the waiting notices whose contract, if any, is long under way — without spending a request on them."""
+    cur = conn.execute("UPDATE vacancies SET status = 'skipped', skip_reason = 'tender:too_old', updated_at = ? "
+                       "WHERE site = ? AND status = 'new' AND published_at < ?",
+                       (utcnow(), SITE, _published_before(settings.zakupki_max_age_days)))
+    if cur.rowcount:
+        log.info("Закупки: закрыто старых извещений (старше %d дн.): %d", settings.zakupki_max_age_days, cur.rowcount)
+    return cur.rowcount
+
+
 @dataclass
 class JobResult:
     notices: int = 0
@@ -379,10 +413,12 @@ def run_job(conn: sqlite3.Connection, settings: Settings, fetcher: Fetcher | Non
                 res.relevant += 1
                 res.new += store_notice(conn, n, q)
     limit = settings.zakupki_pages_per_run // 2 if resolve_limit is None else resolve_limit
-    # first looks first (a contract shows up 1–3 weeks after the notice completes), then the newest notices
-    rows = conn.execute("SELECT * FROM vacancies WHERE site = ? AND status = 'new' "
+    res.skipped += close_torn(conn) + expire_old(conn, settings)
+    # Young notices wait without a request: until v9.70 the newest went first, spent their looks before a contract could
+    # exist and kept the ripe ones out (22–31.12: 120 looks, no winner). Then first looks first, then the newest.
+    rows = conn.execute("SELECT * FROM vacancies WHERE site = ? AND status = 'new' AND published_at <= ? "
                         "ORDER BY COALESCE(json_extract(raw_json, '$.tries'), 0), published_at DESC, id LIMIT ?",
-                        (SITE, limit)).fetchall()
+                        (SITE, _published_before(settings.zakupki_min_age_days), limit)).fetchall()
     # No transaction here: `resolve_row` makes two requests to the ЕИС a minute apart. A `BEGIN IMMEDIATE` held across
     # them locked every other connection out of writing for 1–2 min per notice, and on the scheduler's shared
     # connection the sitting's own `with conn:` committed it from under the job («cannot commit - no transaction is

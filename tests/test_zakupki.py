@@ -12,6 +12,7 @@ from hh_scout.pipeline import repo
 from hh_scout.pipeline.ranker import format_card
 from hh_scout.pipeline.rows import contact_email, letter_key, needs_email
 from hh_scout.sources import zakupki
+from tests.conftest import days_ago
 
 FIX = Path(__file__).parent / "fixtures"
 RSS = (FIX / "zakupki_rss.xml").read_text(encoding="utf-8")
@@ -26,7 +27,9 @@ def _conn():
 
 
 def _settings(**kw):
-    return Settings(_env_file=None, zakupki_enabled=True, zakupki_request_gap_s=0, **kw)
+    # the RSS fixture carries fixed September dates: no age limits unless a test sets them
+    return Settings(**{"_env_file": None, "zakupki_enabled": True, "zakupki_request_gap_s": 0,
+                       "zakupki_min_age_days": 0, "zakupki_max_age_days": 100_000, **kw})
 
 
 class FakeFetcher:
@@ -55,7 +58,7 @@ def test_parse_notice_rss_reads_object_customer_price_and_stage():
     assert len(notices) == 6
     n = notices[0]
     assert n.reg_number == "0373200566326000068" and n.law == "44" and n.notice_type == "zk20"
-    assert n.title.startswith("Работы по внедрению информационных систем и ресурсов (Master SCADA")
+    assert n.title.startswith("Работы по внедрению информационных систем и ресурсов (MasterSCADA")
     assert n.customer.startswith("ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ") and n.price == "2432781.19"
     assert n.stage == "Определение поставщика завершено" and n.published and n.published.endswith("+00:00")
     assert n.results_url().endswith("/epz/order/notice/zk20/view/supplier-results.html?regNumber=0373200566326000068")
@@ -200,3 +203,43 @@ def test_job_never_holds_a_transaction_while_fetching():
     assert res.resolved == 1 and f.requests == 3
     assert f.in_tx == [False, False, False]
     assert not conn.in_transaction
+
+
+def test_young_notice_waits_without_a_request_and_an_old_one_is_closed():
+    """Decision #100: a contract is never signed in the first ~10 days; a look then is a wasted request."""
+    conn = _conn()
+    s = _settings(zakupki_min_age_days=12, zakupki_max_age_days=120)
+    for number, age in (("1", 3), ("2", 30), ("3", 200)):
+        n = zakupki.Notice(reg_number=number, law="44", url="https://x/" + number, notice_type="ea20", title="АСУ ТП",
+                           customer="Водоканал", price="1", stage="", published=days_ago(age))
+        assert zakupki.store_notice(conn, n, "АСУ ТП")
+    f = FakeFetcher({"supplier-results.html": "<html></html>"})
+    res = zakupki.run_job(conn, s, f, queries=(), resolve_limit=10)
+    assert len(f.urls) == 1 and f.urls[0].endswith("regNumber=2")
+    assert res.waiting == 1 and res.skipped == 1
+    rows = {r["hh_id"]: (r["status"], r["skip_reason"]) for r in conn.execute("SELECT * FROM vacancies")}
+    assert rows == {"zk:1": ("new", None), "zk:2": ("new", None), "zk:3": ("skipped", "tender:too_old")}
+
+
+def test_highlight_inside_a_word_does_not_make_a_switchboard():
+    """Decision #100: the feed marks «нку» inside «конкурс» and «инкубатор»; 200 such notices were stored as НКУ."""
+    def feed(obj):
+        mark = lambda t: t.replace("[", "&lt;span class='highlightColor'&gt;").replace("]", "&lt;/span&gt;")
+        head, _, tail = RSS.partition("<item>")
+        item = tail.partition("</item>")[0]
+        start = item.index("Наименование объекта закупки")
+        end = item.index("&lt;br/&gt;", start)
+        item = item[:start] + "Наименование объекта закупки: &lt;/strong&gt;" + mark(obj) + item[end:]
+        return head + "<item>" + item + "</item></channel></rss>"
+    for obj, keep in (("Награждение по итогам ко[нку]рса", False), ("Фильтр для и[нку]батора", False),
+                      ("Поставка [НКУ] для КТП", True)):
+        n = zakupki.parse_notice_rss(feed(obj))[0]
+        assert n.title == obj.replace("[", "").replace("]", "") and zakupki.relevant(n.title) is keep
+
+    conn = _conn()
+    for number, title in (("1", "Проведение Ко нку рса"), ("2", "Поставка НКУ для КТП"), ("3", "И нку батор СО2")):
+        zakupki.store_notice(conn, zakupki.Notice(reg_number=number, law="44", url="u", notice_type="ea20", title=title,
+                                                  customer="Водоканал", price="1", stage="", published=days_ago(3)), "НКУ")
+    res = zakupki.run_job(conn, _settings(zakupki_min_age_days=12), FakeFetcher({}), queries=(), resolve_limit=10)
+    assert res.skipped == 2 and res.requests == 0
+    assert [r["hh_id"] for r in conn.execute("SELECT hh_id FROM vacancies WHERE status = 'new'")] == ["zk:2"]

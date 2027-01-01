@@ -136,7 +136,8 @@ initialState, conversationMessagesCount, hasNewMessages, archived, resumeId, cha
 - **Результаты определения поставщика**: `/epz/order/notice/<тип>/view/supplier-results.html?regNumber=…` — таблица
   «Сведения о контракте из реестра контрактов» (реестровый номер, заказчик, исполнитель, цена); пока контракт не
   заключён, таблицы нет (`parse_supplier_results` → `[]`) — извещение ждёт следующего запуска (`raw_json.tries`), после
-  `ZAKUPKI_MAX_TRIES` (6) — `skipped/tender:no_contract`.
+  `ZAKUPKI_MAX_TRIES` (6) — `skipped/tender:no_contract`. Первая проверка — через `ZAKUPKI_MIN_AGE_DAYS` (12) дней (v9.70).
+  В RSS найденная фраза обёрнута в `<span class='highlightColor'>` и внутри слова («ко<span>нку</span>рс»): тег снимается без пробела.
 - **Карточка контракта 44-ФЗ**: `/epz/contract/contractCard/common-info.html?reestrNumber=…` — «Общие данные» (дата
   заключения, предмет, цена, срок исполнения, заказчик) и «Информация о поставщиках» (организация с ИНН/КПП, адрес,
   **телефон и e-mail**, статус СМП); карточка без блока поставщиков (`parse_contract_card` → `None`) лид не отменяет — победитель

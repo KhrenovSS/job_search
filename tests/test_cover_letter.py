@@ -193,6 +193,19 @@ def _row_with_company(conn):
     return repo.lead_by_hh_id(conn, "1")
 
 
+def test_company_is_recognised_without_legal_form_and_in_any_case():
+    """Decision #100: «ООО "ННК-НЯГАНЬНЕФТЕГАЗ"» and «нефтедобыча, нефть» rejected every good letter of a lead."""
+    from hh_scout.llm.cover_letter import check_letter
+    conn = _db()
+    conn.execute("UPDATE vacancies SET employer = 'ООО \"ННК-НЯГАНЬНЕФТЕГАЗ\"' WHERE id = 1")
+    row = repo.lead_by_hh_id(conn, "1")
+    company = {"industry": "нефтедобыча", "products": ["нефть", "автоматизация производства"]}
+    assert check_letter(OPENING + "Знаю, как устроена добыча нефти." + SIGNATURE, row, company) == ""
+    assert check_letter(OPENING + "Пишу в «ННК-Няганьнефтегаз»." + SIGNATURE, row, company) == ""
+    # words any letter of the author contains prove nothing
+    assert "не называет" in check_letter(OPENING + "Занимаюсь автоматизацией на производстве." + SIGNATURE, row, company)
+
+
 def test_code_checks_catch_money_and_cliches():
     """The letter must never quote a sum (decisions #22-24) and must not read as a mailshot."""
     from hh_scout.llm.cover_letter import check_letter

@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -235,9 +236,8 @@ def check_letter(text: str, row: sqlite3.Row, company: dict | None) -> str:
         if problem:
             return problem
         if company:
-            low = text.lower()
             hooks = [w for w in _company_words(row, company) if len(w) > 4]
-            if hooks and not any(w.lower() in low for w in hooks):
+            if hooks and not _mentions(text, hooks):
                 return ("письмо не называет, чем занимается компания — первая строка должна показывать, "
                         f"что автор понимает их производство (например: {', '.join(hooks[:3])})")
         # decision #85: the format stands in the first sentence — of a response to a vacancy (v9.56) and of an offer
@@ -246,9 +246,51 @@ def check_letter(text: str, row: sqlite3.Row, company: dict | None) -> str:
     return ""
 
 
+# «ООО "ННК-НЯГАНЬНЕФТЕГАЗ"» is «ННК-Няганьнефтегаз» in a letter: the registry form is not demanded (decision #100).
+_LEGAL_FORM = re.compile(r"\b(?:общество с ограниченной ответственностью|(?:публичное |непубличное |закрытое |открытое )?"
+                         r"акционерное общество|индивидуальный предприниматель|ООО|ОАО|ПАО|ЗАО|НАО|АО|ИП)\b", re.I)
+_QUOTES = re.compile(r"[«»\"“”„']")
+_ENDING = re.compile(r"(?:ыми|ими|ами|ями|ого|его|ому|ему|ая|яя|ое|ее|ой|ей|ый|ий|ые|ие|ых|их|ую|юю|ом|ем|ам|ям|ах|ях|ов|ев|"
+                     r"[аеиоуыэюяьй])$")
+# Words any letter of this author contains whatever the company does: they count only as written in the dossier.
+_GENERIC = (
+    "автомат", "производ", "промышл", "систем", "оборудован", "программ", "проект", "предприят", "компан", "услуг",
+    "работ", "монтаж", "наладк", "пуск", "управлен", "разработ", "инженер", "технолог", "технич", "лини", "щит", "шкаф",
+    "объект", "контрол", "станци", "заказ", "готов", "комплекс", "учёт", "учет", "режим", "модул", "удал", "объём",
+    "объем", "панел", "сбор", "серия", "серий", "числ", "издел", "нужн", "част", "замен", "документ", "ваканс", "устройств",
+    "основ", "диагност", "датчик", "описан", "обслуж", "собствен", "кажд", "процесс", "данн", "завод", "насос",
+    "очистн", "вентиляц", "привод", "сооружен", "защит", "резерв", "электрич", "аппарат", "котор", "также", "друг",
+    "различн")
+
+
+def _bare_name(name: str) -> str:
+    """The company name as a person writes it: no legal form, no quotes."""
+    return " ".join(_QUOTES.sub(" ", _LEGAL_FORM.sub(" ", name)).split()).strip(" ,.;")
+
+
+def _stem(word: str) -> str:
+    """The word without its case ending; short words stay whole."""
+    cut = _ENDING.sub("", word)
+    return cut if len(cut) >= 4 else word
+
+
+def _mentions(text: str, hooks: list[str]) -> bool:
+    """Whether the letter names one of `hooks`: as written, or in another grammatical case («нефть» — «добыча нефти»)."""
+    low = " ".join(_QUOTES.sub(" ", text.lower()).split())
+    for hook in (h.lower() for h in hooks):
+        if hook in low:
+            return True
+        if hook.startswith(_GENERIC):
+            continue
+        pattern = r"\s+".join(re.escape(_stem(w)) + r"\w{0,3}" for w in hook.split())
+        if re.search(rf"(?<!\w){pattern}(?!\w)", low):
+            return True
+    return False
+
+
 def _company_words(row: sqlite3.Row, company: dict) -> list[str]:
     """Words that prove the letter is about THIS company: its name and what the dossier says it makes."""
-    words = [row["employer"] or ""]
+    words = [_bare_name(row["employer"] or "")]
     for value in (company.get("industry") or "", *(company.get("products") or [])):
         words += [w.strip(" ,.;:()«»\"") for w in str(value).split() if len(w) > 4]
     return [w for w in dict.fromkeys(words) if w]
