@@ -221,7 +221,9 @@ LETTER_RULES_SINCE = "2026-11-15"
 # v9.60 (decision #91): from 22.12.2026 every letter carries the contact paragraph (messengers and e-mail instead of the
 # phone). A fifth band — and a caveat for reading it: an answer that comes by Telegram or WhatsApp to an hh.ru response
 # is invisible to the responses sync, so hh.ru letters of this band can look more silent than they are.
-LETTER_RULES_BANDS = (("2026-12-22T05:30", "v9.60"), ("2026-11-24T16:00", "v9.58"), ("2026-11-23T16:00", "v9.56"), (LETTER_RULES_SINCE, "v9.51"))
+# v9.71 (decision #101): from 01.01.2027 (20:50 UTC, the restart) the letter opens with the company's business and what the
+# author can do for it; the vacancy the company was found by is not mentioned. A sixth band.
+LETTER_RULES_BANDS = (("2027-01-01T20:50", "v9.71"), ("2026-12-22T05:30", "v9.60"), ("2026-11-24T16:00", "v9.58"), ("2026-11-23T16:00", "v9.56"), (LETTER_RULES_SINCE, "v9.51"))
 
 
 def _day(iso: str) -> str:
